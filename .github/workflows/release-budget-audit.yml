@@ -1,0 +1,44 @@
+name: FacelessLab Release Budget Audit
+on:
+  push:
+    branches: ['upgrade/phase-1-safety']
+    paths: ['.github/workflows/release-budget-audit.yml']
+permissions:
+  contents: read
+concurrency:
+  group: facelesslab-release-budget-audit
+  cancel-in-progress: false
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Read production billing and resource usage without production or uploads
+        env:
+          FACELESSLAB_EMAIL: ${{ secrets.FACELESSLAB_EMAIL }}
+          FACELESSLAB_PASSWORD: ${{ secrets.FACELESSLAB_PASSWORD }}
+          FACELESSLAB_MODE: budget-audit
+          FACELESSLAB_PILOT_ONLY: 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/auto-produce.mjs | tee "$RUNNER_TEMP/facelesslab-budget-audit.log"
+          node --input-type=module <<'NODE'
+          import { readFileSync, appendFileSync } from 'node:fs';
+          const log=readFileSync(process.env.RUNNER_TEMP+'/facelesslab-budget-audit.log','utf8');
+          const extract=prefix=>{
+            const rows=log.split('\n').filter(s=>s.startsWith(prefix));
+            if(rows.length!==1)throw Error('Audit record missing or ambiguous');
+            return JSON.parse(rows[0].slice(prefix.length));
+          };
+          const b=extract('Budget audit: '),p=extract('Production resource preflight: ');
+          const safe=b.billingAvailable===true&&b.aiAnalyticsAvailable===true&&Number(b.billingRecords)>0&&b.billedCost===0&&Number.isFinite(b.neurons)&&b.neurons<6000&&p.planSafe===true&&p.headroomSafe===true&&Object.keys(p.metricErrors||{}).length===0;
+          const summary={releaseBudgetGate:safe?'PASS':'BLOCKED',reportedBilledCost:b.billedCost,currency:b.currency,neurons:b.neurons,planSafe:p.planSafe,headroomSafe:p.headroomSafe,checkedAt:p.checkedAt};
+          console.log(JSON.stringify(summary));
+          appendFileSync(process.env.GITHUB_STEP_SUMMARY,'### Release budget gate\n\n'+JSON.stringify(summary,null,2)+'\n');
+          if(!safe)throw Error('Release budget gate blocked; no migration or deployment authorized by this audit');
+          NODE
