@@ -267,7 +267,23 @@ function extractJson(text) {
 // Only explicitly configured endpoints are eligible for text generation.
 // Adding a paid provider requires a separate owner-approved policy change.
 const TEXT_PROVIDER_ALLOWED_ORIGIN = "https://api.groq.com";
-const textProviderHealth = new Map();
+const TEXT_DAILY_REQUEST_CAP=30;
+const TEXT_DAILY_COMPLETION_CAP=90000;
+const TEXT_SUPPORTED_MODELS=new Set(["openai/gpt-oss-20b"]);
+async function reserveTextRequest(env,tokenLimit){
+  if(!Number.isSafeInteger(tokenLimit)||tokenLimit<1||tokenLimit>6000)throw providerFailure("TEXT_PROVIDER_NOT_ELIGIBLE",0,"Invalid text token reservation.");
+  const date=new Date().toISOString().slice(0,10);
+  await env.DB.prepare("INSERT OR IGNORE INTO ai_text_daily_budget (utc_date) VALUES (?)").bind(date).run();
+  const claim=await env.DB.prepare("UPDATE ai_text_daily_budget SET requests=requests+1,reserved_completion_tokens=reserved_completion_tokens+?,updated_at=unixepoch() WHERE utc_date=? AND requests<? AND reserved_completion_tokens+?<=?").bind(tokenLimit,date,TEXT_DAILY_REQUEST_CAP,tokenLimit,TEXT_DAILY_COMPLETION_CAP).run();
+  if(Number(claim.meta?.changes||0)!==1)throw providerFailure("TEXT_DAILY_BUDGET_STOP",0,"External text daily request or completion-token reservation limit reached.");
+}
+async function readProviderHealth(env,key){
+  return env.DB.prepare("SELECT status,checked_at,cooldown_until,http_status FROM ai_text_provider_health WHERE provider_key=?").bind(key).first();
+}
+async function writeProviderHealth(env,key,status,checkedAt,until,httpStatus){
+  // An overlapping success must not clear another request's active cooldown.
+  await env.DB.prepare("INSERT INTO ai_text_provider_health (provider_key,status,checked_at,cooldown_until,http_status) VALUES (?,?,?,?,?) ON CONFLICT(provider_key) DO UPDATE SET status=excluded.status,checked_at=excluded.checked_at,cooldown_until=excluded.cooldown_until,http_status=excluded.http_status WHERE excluded.checked_at>=ai_text_provider_health.checked_at AND (ai_text_provider_health.cooldown_until<=excluded.checked_at OR excluded.cooldown_until>=ai_text_provider_health.cooldown_until)").bind(key,status,checkedAt,until,httpStatus).run();
+}
 function getTextProviderRegistry(env) {
   return [
     {name:"primary",apiKey:env.AI_API_KEY,baseUrl:env.AI_BASE_URL,model:env.AI_MODEL,enabled:true},
@@ -279,36 +295,38 @@ function getTextProviderRegistry(env) {
       endpointAllowed=u.origin===TEXT_PROVIDER_ALLOWED_ORIGIN&&u.pathname.replace(/\/$/,"")==="/openai/v1"&&!u.username&&!u.password&&!u.search&&!u.hash;
     } catch {}
     const configured=Boolean(p.apiKey&&String(p.model||"").trim()&&p.baseUrl);
-    const state=!p.enabled?"disabled":!configured?"not_configured":!endpointAllowed?"blocked_endpoint":"eligible";
+    const state=!p.enabled?"disabled":!configured?"not_configured":!endpointAllowed?"blocked_endpoint":!TEXT_SUPPORTED_MODELS.has(p.model)?"blocked_model":"eligible";
     return {...p,state,baseUrl:endpointAllowed?TEXT_PROVIDER_ALLOWED_ORIGIN+"/openai/v1":null};
   });
 }
 function providerHealthKey(p){return p.name+":"+p.model;}
-function providerSnapshot(env,now=Date.now()){
-  return getTextProviderRegistry(env).map(p=>{
-    const h=textProviderHealth.get(providerHealthKey(p));
+async function providerSnapshot(env,now=Date.now()){
+  return Promise.all(getTextProviderRegistry(env).map(async p=>{
+    const h=p.state==="eligible"?await readProviderHealth(env,providerHealthKey(p)):null;
     return {name:p.name,model:p.model||null,configuration:p.state,
-      health:p.state!=="eligible"?"unavailable":h?.until>now?"cooldown":h?.status||"unknown",
-      cooldown_until:h?.until>now?new Date(h.until).toISOString():null,
-      last_checked_at:h?.checkedAt?new Date(h.checkedAt).toISOString():null,
-      last_http_status:h?.httpStatus||null};
-  });
+      capabilities:p.state==="eligible"?["script","storyboard","subtitle_translation"]:[],
+      health:p.state!=="eligible"?"unavailable":h?.cooldown_until>now?"cooldown":h?.status||"unknown",
+      cooldown_until:h?.cooldown_until>now?new Date(h.cooldown_until).toISOString():null,
+      last_checked_at:h?.checked_at?new Date(h.checked_at).toISOString():null,
+      last_http_status:h?.http_status||null};
+  }));
 }
 function providerFailure(code,status,message){
   const e=new Error(message);e.code=code;if(status)e.status=status;return e;
 }
 async function runTextProvider(env,provider,prompt,systemPrompt=null,temperature=0.68){
   if(provider.state!=="eligible")throw providerFailure("TEXT_PROVIDER_NOT_ELIGIBLE",0,"Text provider is disabled, unconfigured or blocked by endpoint policy.");
-  const key=providerHealthKey(provider),before=textProviderHealth.get(key),now=Date.now();
-  if(before?.until>now)throw providerFailure("TEXT_PROVIDER_COOLDOWN",before.httpStatus,"Text provider temporarily paused after an earlier failure.");
+  const key=providerHealthKey(provider),before=await readProviderHealth(env,key),now=Date.now();
+  if(before?.cooldown_until>now)throw providerFailure("TEXT_PROVIDER_COOLDOWN",before.http_status,"Text provider temporarily paused after an earlier failure.");
   try{
     const result=await callAiProvider(env,provider,prompt,systemPrompt,temperature);
-    textProviderHealth.set(key,{status:"healthy",checkedAt:Date.now(),until:0,httpStatus:200});
+    await writeProviderHealth(env,key,"healthy",Date.now(),0,200).catch(()=>{});
     return result;
   }catch(error){
+    if(error?.code==="TEXT_DAILY_BUDGET_STOP")throw error;
     const status=Number(error?.status)||0;
     const delay=status===401||status===403||status===402?30*60000:status===429?5*60000:status>=500||!status?60*1000:0;
-    textProviderHealth.set(key,{status:"degraded",checkedAt:Date.now(),until:Date.now()+delay,httpStatus:status});
+    await writeProviderHealth(env,key,"degraded",Date.now(),Date.now()+delay,status).catch(()=>{});
     // Do not return provider response bodies, tokens or endpoint details to clients.
     throw providerFailure("TEXT_PROVIDER_FAILED",status,"Configured text provider failed"+(status?" (HTTP "+status+")":"")+".");
   }
@@ -342,6 +360,7 @@ async function callAiProvider(env, provider, prompt, systemPrompt = null, temper
       body.include_reasoning = false;
     }
     if (useJsonMode) body.response_format = { type: "json_object" };
+    await reserveTextRequest(env,tokenLimit);
     const response = await fetch(endpoint, {
       method: "POST",
       headers,
@@ -373,6 +392,7 @@ async function callAiProvider(env, provider, prompt, systemPrompt = null, temper
     try {
       return await requestJson(false, 6000);
     } catch (retryError) {
+      if(retryError?.code==="TEXT_DAILY_BUDGET_STOP")throw retryError;
       throw providerFailure("TEXT_PROVIDER_INVALID_RESPONSE",retryError.status||0,"AI could not produce valid JSON after one bounded retry.");
     }
   }
@@ -425,7 +445,7 @@ async function generateScriptWithProviders(env, project, continuation = null) {
     catch(error){
       lastError=error;
       // Do not use fallback to circumvent billing, authentication or rate limits.
-      if([401,402,403,429].includes(error?.status))throw error;
+      if(error?.code==="TEXT_DAILY_BUDGET_STOP"||[401,402,403,429].includes(error?.status))throw error;
     }
   }
   throw lastError||providerFailure("TEXT_PROVIDER_FAILED",0,"Text providers unavailable.");
@@ -467,7 +487,7 @@ async function translateSubtitleCues(env, cues) {
         break;
       } catch (error) {
         lastError = error;
-        if([401,402,403,429].includes(error?.status))throw error;
+        if(error?.code==="TEXT_DAILY_BUDGET_STOP"||[401,402,403,429].includes(error?.status))throw error;
       }
     }
     if (!result) {
@@ -520,7 +540,7 @@ async function processScriptQueueMessage(message, env) {
  }catch(error){
   const detail=String(error?.message||error).slice(0,500),attempts=Number(message.attempts||1);
   console.error(JSON.stringify({event:"background_script_attempt_failed",generation_id:generationId,attempts,error:detail}));
-  if(attempts>=3||error?.code==="TEXT_PROVIDER_NOT_ELIGIBLE"||error?.code==="TEXT_PROVIDER_COOLDOWN"||[401,402,403,429].includes(error?.status)){
+  if(attempts>=3||error?.code==="TEXT_PROVIDER_NOT_ELIGIBLE"||error?.code==="TEXT_PROVIDER_COOLDOWN"||error?.code==="TEXT_DAILY_BUDGET_STOP"||[401,402,403,429].includes(error?.status)){
    await env.DB.prepare("UPDATE generations SET status='failed',error_message=?,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(detail,generationId,userId).run();
    await env.DB.prepare("UPDATE projects SET status='failed',updated_at=unixepoch() WHERE id=? AND user_id=?").bind(projectId,userId).run();
    message.ack();
@@ -1155,7 +1175,9 @@ async function handle(request, env) {
       }
 
       if (path === "/api/admin/ai-providers" && method === "GET") {
-        return json({ok:true,providers:providerSnapshot(env),policy:"explicit-groq-endpoint; fallback disabled unless enabled; no live inference probe",health_scope:"worker-isolate; observed requests only",billing_note:"Endpoint eligibility does not guarantee free usage. Verify provider account plan and quota separately."});
+        const date=new Date().toISOString().slice(0,10);
+        const usage=await env.DB.prepare("SELECT requests,reserved_completion_tokens FROM ai_text_daily_budget WHERE utc_date=?").bind(date).first();
+        return json({ok:true,providers:await providerSnapshot(env),policy:"explicit-groq-endpoint and verified configuration model allowlist; fallback disabled unless enabled",health_scope:"D1-persistent observed requests; no live inference probe",budget:{utc_date:date,requests:usage?.requests||0,request_cap:TEXT_DAILY_REQUEST_CAP,reserved_completion_tokens:usage?.reserved_completion_tokens||0,completion_token_cap:TEXT_DAILY_COMPLETION_CAP},billing_note:"Local request and completion-token reservations are not a provider billing guarantee. Verify account plan and input-token usage separately."});
       }
 
       if (path === "/api/admin/ai-usage-settings" && method === "POST") {
