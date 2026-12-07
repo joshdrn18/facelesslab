@@ -26,7 +26,7 @@ export async function renderSavedEpisode({projectId,scriptState,voice,visuals,su
  for(let i=0;i<ordered.length;i++){
   const imagePath=join(workdir,'native-scene-'+i);
   await writeFile(imagePath,await download(root+'/visuals/'+sceneMeta[i].generation_id+'/image',8*1024*1024));
-  scenes.push({imagePath,weight:chosen[i]});
+  scenes.push({imagePath,weight:chosen[i],camera_direction:ordered[i].camera_direction,visual_prompt:ordered[i].visual_prompt,transition:ordered[i].transition});
  }
  return render({scenes,voicePath,cues:captions.map(c=>({start:Number(c.start),end:Number(c.end),text:String(c.text||'')})),outputPath,quality:720,fps:30,motion:'cinematic'});
 }
