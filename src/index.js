@@ -167,7 +167,14 @@ async function runTrackedAI(env, context, model, input) {
   const estimatedTtsNeurons=model==="@cf/deepgram/aura-1" ? inputCharacters*1.36364 : 0;
   const wouldCrossNeuronSafetyStop=baselineNeurons>=FACELESSLAB_ACCOUNT_NEURON_SOFT_STOP ||
     (estimatedTtsNeurons>0 && baselineNeurons+estimatedTtsNeurons>FACELESSLAB_ACCOUNT_NEURON_SOFT_STOP);
-  if (usesWorkersAiNeurons && analytics.success && wouldCrossNeuronSafetyStop) {
+  // Fail closed when account-wide usage cannot be verified. Local request counts
+  // do not cover other Workers using the same account or delayed inference data.
+  if (usesWorkersAiNeurons && !analytics.success) {
+    const error = new Error("Workers AI paused: account Neuron usage could not be verified. Retry when Cloudflare Analytics is available.");
+    error.code = "AI_ACCOUNT_USAGE_UNAVAILABLE";
+    throw error;
+  }
+  if (usesWorkersAiNeurons && wouldCrossNeuronSafetyStop) {
     const error = new Error("FacelessLab paused this Workers AI request to protect the 8,000-Neuron daily safety budget. Current account usage: "+Math.round(baselineNeurons)+" Neurons; estimated Aura-1 request: "+Math.round(estimatedTtsNeurons)+" Neurons. Try again after the UTC reset.");
     error.code = "AI_ACCOUNT_NEURON_SOFT_STOP";
     throw error;
@@ -664,11 +671,14 @@ async function updateProductionScheduleForPublishJob(env,jobId,status,errorMessa
 async function processPublishQueueMessage(message,env) {
  const id=message.body?.job_id;if(!id)return;
  const job=await env.DB.prepare("SELECT * FROM publish_jobs WHERE id=? AND status='queued'").bind(id).first();if(!job)return;
- const connection=await env.DB.prepare("SELECT * FROM social_connections WHERE id=? AND user_id=? AND status='active'").bind(job.connection_id,job.user_id).first();
- if(!connection)throw new Error("Connected social account not found.");
- const object=await env.MEDIA.get("users/"+job.user_id+"/rendered-backups/"+job.backup_id+".mp4");if(!object)throw new Error("Cloud backup not found.");
- await env.DB.prepare("UPDATE publish_jobs SET status='uploading',error_message=NULL,updated_at=unixepoch() WHERE id=?").bind(id).run();
+ // Queue delivery is at-least-once. Only the worker that atomically claims
+ // a queued job may make a provider upload request.
+ const claim=await env.DB.prepare("UPDATE publish_jobs SET status='uploading',error_message=NULL,updated_at=unixepoch() WHERE id=? AND status='queued' AND provider_post_id IS NULL").bind(id).run();
+ if(Number(claim.meta?.changes||0)!==1)return;
  try{
+  const connection=await env.DB.prepare("SELECT * FROM social_connections WHERE id=? AND user_id=? AND status='active'").bind(job.connection_id,job.user_id).first();
+  if(!connection)throw new Error("Connected social account not found.");
+  const object=await env.MEDIA.get("users/"+job.user_id+"/rendered-backups/"+job.backup_id+".mp4");if(!object)throw new Error("Cloud backup not found.");
   const access=await getFreshSocialAccessToken(env,connection),size=Number(object.size||0);if(!size)throw new Error("MP4 file is empty.");
   if(job.platform==="youtube"){
    if(typeof FixedLengthStream!=="function")throw new Error("Cloudflare fixed-length upload streaming is unavailable in this Worker runtime.");
@@ -715,7 +725,10 @@ async function processPublishQueueMessage(message,env) {
    if(!uploaded.ok||!result.id)throw new Error("YouTube upload failed (HTTP "+uploaded.status+"): "+JSON.stringify(result.error||result).slice(0,500));
    const videoUrl="https://www.youtube.com/shorts/"+result.id;
    await env.DB.prepare("UPDATE publish_jobs SET status='processing',provider_post_id=?,provider_url=?,error_message=NULL,updated_at=unixepoch() WHERE id=?").bind(result.id,videoUrl,id).run();
-   await env.JOBS.send({type:"check_youtube_status",job_id:id,attempt:1},{delaySeconds:30});
+   // The provider already accepted the video. A failed status-check enqueue
+   // must not mark it as a failed upload or invite a duplicate submission.
+   try{await env.JOBS.send({type:"check_youtube_status",job_id:id,attempt:1},{delaySeconds:30});}
+   catch(error){console.error(JSON.stringify({event:"youtube_status_enqueue_failed",job_id:id,message:String(error?.message||error).slice(0,200)}));}
   }else{
    if(size<5*1024*1024)throw new Error("TikTok direct upload requires an MP4 of at least 5 MB.");
    const info=await fetch("https://open.tiktokapis.com/v2/post/publish/creator_info/query/",{method:"POST",headers:{authorization:"Bearer "+access,"content-type":"application/json"},body:"{}"});
@@ -2433,6 +2446,9 @@ async function runScheduledMaintenance(env, scheduledTime) {
     scheduled_publish_jobs_dispatched: dispatchedSchedules,
   }));
 }
+
+// Named exports for isolated regression tests; the Worker entry point is unchanged.
+export { runTrackedAI, processPublishQueueMessage };
 
 export default {
   async queue(batch, env) {
