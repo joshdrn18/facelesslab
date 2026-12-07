@@ -966,11 +966,25 @@ async function updateProductionScheduleForPublishJob(env,jobId,status,errorMessa
   }
 }
 
+function validatePilotPublish(body,user,scheduledAt,now){
+ if(body?.production_key===undefined&&body?.publish_deadline_at===undefined)return null;
+ const deadline=Math.floor(Date.parse(String(body?.publish_deadline_at||""))/1000);
+ const slot=new Date(scheduledAt*1000);
+ if(user?.role!=="admin"||body.production_key!=="facelesslab:kenji:part:21"||body.platform!=="youtube"||body.privacy!=="public"||!/^Part\s+21\s*:/i.test(String(body.title||""))||!Number.isInteger(scheduledAt)||scheduledAt<=now||scheduledAt-now>5400||![5,13].includes(slot.getUTCHours())||slot.getUTCMinutes()!==0||slot.getUTCSeconds()!==0||deadline!==scheduledAt+300)return false;
+ return {key:body.production_key,deadline};
+}
+function pilotDeadlineExpired(job,now=Math.floor(Date.now()/1000)){
+ return job?.publish_deadline_at!=null&&(!Number.isFinite(Number(job.publish_deadline_at))||now>=Number(job.publish_deadline_at));
+}
 async function processPublishQueueMessage(message,env) {
  const id=message.body?.job_id;if(!id)return;
  const job=await env.DB.prepare("SELECT * FROM publish_jobs WHERE id=? AND status='queued'").bind(id).first();if(!job)return;
  // Queue delivery is at-least-once. Only the worker that atomically claims
  // a queued job may make a provider upload request.
+ if(job.production_key&&pilotDeadlineExpired(job)){
+  await env.DB.prepare("UPDATE publish_jobs SET status='cancelled',error_message='Authorized publishing window expired; no provider upload started.',updated_at=unixepoch() WHERE id=? AND status='queued' AND provider_post_id IS NULL").bind(id).run();
+  return;
+ }
  if(env.PUBLISHING_PAUSED==="true"){
   await env.DB.prepare("UPDATE publish_jobs SET status='draft',scheduled_at=NULL,error_message='Publishing paused before submission. Review and explicitly queue again.',updated_at=unixepoch() WHERE id=? AND status='queued' AND provider_post_id IS NULL").bind(id).run();
   return;
@@ -983,6 +997,10 @@ async function processPublishQueueMessage(message,env) {
   if(!connection)throw new Error("Connected social account not found.");
   const object=await env.MEDIA.get("users/"+job.user_id+"/rendered-backups/"+job.backup_id+".mp4");if(!object)throw new Error("Cloud backup not found.");
   const access=await getFreshSocialAccessToken(env,connection),size=Number(object.size||0);if(!size)throw new Error("MP4 file is empty.");
+  if(job.production_key&&pilotDeadlineExpired(job)){
+   await env.DB.prepare("UPDATE publish_jobs SET status='cancelled',error_message='Authorized publishing window expired during preflight; no provider upload started.',updated_at=unixepoch() WHERE id=? AND status='uploading' AND provider_post_id IS NULL").bind(id).run();
+   return;
+  }
   if(job.platform==="youtube"){
    if(typeof FixedLengthStream!=="function")throw new Error("Cloudflare fixed-length upload streaming is unavailable in this Worker runtime.");
    if(!object.body)throw new Error("Cloud backup has no readable MP4 stream.");
@@ -1011,6 +1029,10 @@ async function processPublishQueueMessage(message,env) {
    }
    if(tags.length)snippet.tags=tags;
    const metadata={snippet,status:{privacyStatus:["public","unlisted","private"].includes(job.privacy)?job.privacy:"private"}};
+   if(job.production_key&&pilotDeadlineExpired(job)){
+    await env.DB.prepare("UPDATE publish_jobs SET status='cancelled',error_message='Authorized publishing window expired before submission.',updated_at=unixepoch() WHERE id=? AND status='uploading' AND provider_post_id IS NULL").bind(id).run();
+    return;
+   }
    providerSubmissionStarted=true;
    const init=await fetch("https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",{method:"POST",headers:{authorization:"Bearer "+access,"content-type":"application/json; charset=UTF-8","x-upload-content-type":"video/mp4","x-upload-content-length":String(size)},body:JSON.stringify(metadata)});
    if(!init.ok)throw new Error("YouTube upload setup failed: "+(await init.text()).slice(0,500));
@@ -2019,8 +2041,13 @@ async function handle(request, env) {
       const scheduledAtRaw=body?.scheduled_at;
       const scheduledAt=scheduledAtRaw?Math.floor(new Date(scheduledAtRaw).getTime()/1000):null;
       if(scheduledAtRaw&&(!Number.isFinite(scheduledAt)||scheduledAt<=Math.floor(Date.now()/1000)))return json({ok:false,error:"Choose a future date and time for scheduled publishing."},400);
+      const pilot=validatePilotPublish(body,user,scheduledAt,Math.floor(Date.now()/1000));
+      if(pilot===false)return json({ok:false,error:"Invalid authorized pilot key or publishing deadline."},400);
       const initialStatus=scheduledAt?"queued":"draft";
-      await env.DB.prepare("INSERT INTO publish_jobs (id,user_id,backup_id,platform,connection_id,title,description,hashtags,tags_json,privacy,scheduled_at,status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)").bind(id,user.id,backupId,platform,connection.id,title,description,hashtags,JSON.stringify(tags),String(body?.privacy||"private"),scheduledAt,initialStatus).run();
+      if(pilot){
+        const claim=await env.DB.prepare("INSERT INTO publish_jobs (id,user_id,backup_id,platform,connection_id,title,description,hashtags,tags_json,privacy,scheduled_at,status,production_key,publish_deadline_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING").bind(id,user.id,backupId,platform,connection.id,title,description,hashtags,JSON.stringify(tags),String(body?.privacy||"private"),scheduledAt,initialStatus,pilot.key,pilot.deadline).run();
+        if(Number(claim.meta?.changes||0)!==1)return json({ok:false,error:"Pilot publishing record already exists; inspect it before retrying."},409);
+      }else await env.DB.prepare("INSERT INTO publish_jobs (id,user_id,backup_id,platform,connection_id,title,description,hashtags,tags_json,privacy,scheduled_at,status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)").bind(id,user.id,backupId,platform,connection.id,title,description,hashtags,JSON.stringify(tags),String(body?.privacy||"private"),scheduledAt,initialStatus).run();
       if(scheduledAt){
         try{await env.JOBS.send({type:"scheduled_dispatch",kind:"publish_job",job_id:id,due_at:scheduledAt},{delaySeconds:Math.min(72000,Math.max(1,scheduledAt-Math.floor(Date.now()/1000)))});}
         catch(error){
@@ -2044,8 +2071,9 @@ async function handle(request, env) {
     }
     const publishNowMatch=path.match(new RegExp("^/api/publishing/jobs/([a-f0-9-]+)/publish$","i"));
     if(publishNowMatch&&method==="POST"){
-      const id=publishNowMatch[1],job=await env.DB.prepare("SELECT id,status,provider_post_id FROM publish_jobs WHERE id=? AND user_id=?").bind(id,user.id).first();
+      const id=publishNowMatch[1],job=await env.DB.prepare("SELECT id,status,provider_post_id,production_key FROM publish_jobs WHERE id=? AND user_id=?").bind(id,user.id).first();
       if(!job)return json({ok:false,error:"Publishing draft not found."},404);
+      if(job.production_key)return json({ok:false,error:"Protected pilot record cannot be manually requeued. Inspect the authorized production run."},409);
       if(job.provider_post_id)return json({ok:false,error:"This post already has a provider ID. Inspect its status before creating any new upload."},409);
       if(!["draft","failed"].includes(job.status))return json({ok:false,error:"This post is already in the publishing workflow."},409);
       if(!env.JOBS||typeof env.JOBS.send!=="function")return json({ok:false,error:"Publishing queue is unavailable."},503);
@@ -2056,7 +2084,7 @@ async function handle(request, env) {
     }
     const publishJobMatch=path.match(new RegExp("^/api/publishing/jobs/([a-f0-9-]+)$","i"));
     if(publishJobMatch&&method==="DELETE"){
-      await env.DB.prepare("DELETE FROM publish_jobs WHERE id=? AND user_id=? AND status IN ('draft','failed','cancelled')").bind(publishJobMatch[1],user.id).run();
+      await env.DB.prepare("DELETE FROM publish_jobs WHERE id=? AND user_id=? AND status IN ('draft','failed','cancelled') AND production_key IS NULL AND provider_post_id IS NULL").bind(publishJobMatch[1],user.id).run();
       return json({ok:true});
     }
     const backupCollection = "/api/video-backups";
@@ -2763,7 +2791,7 @@ async function processScheduledDispatchMessage(message,env){
   const jobId=String(body.job_id||"");
   const job=await env.DB.prepare("SELECT id,status,scheduled_at FROM publish_jobs WHERE id=?").bind(jobId).first();
   if(!job||job.status!=="queued"||!job.scheduled_at){message.ack();return;}
-  const claim=await env.DB.prepare("UPDATE publish_jobs SET scheduled_at=NULL,updated_at=? WHERE id=? AND status='queued' AND scheduled_at<=?")
+  const claim=await env.DB.prepare("UPDATE publish_jobs SET updated_at=? WHERE id=? AND status='queued' AND scheduled_at<=?")
     .bind(now,jobId,now).run();
   if(Number(claim.meta?.changes||0)!==1){message.ack();return;}
   try{
@@ -2812,20 +2840,20 @@ async function runScheduledMaintenance(env, scheduledTime) {
 
   // Dispatch scheduled publishing jobs once their timestamp is due.
   const dueJobs = await env.DB.prepare(
-    "SELECT id FROM publish_jobs WHERE status='queued' AND scheduled_at IS NOT NULL AND scheduled_at<=? ORDER BY scheduled_at ASC LIMIT 10"
-  ).bind(now).all();
+    "SELECT id,scheduled_at FROM publish_jobs WHERE status='queued' AND scheduled_at IS NOT NULL AND scheduled_at<=? AND updated_at<=? ORDER BY scheduled_at ASC LIMIT 10"
+  ).bind(now,now-60).all();
   let dispatchedSchedules=0;
   for(const job of dueJobs.results||[]){
     const claim=await env.DB.prepare(
-      "UPDATE publish_jobs SET scheduled_at=NULL,updated_at=? WHERE id=? AND status='queued' AND scheduled_at IS NOT NULL AND scheduled_at<=?"
-    ).bind(now,job.id,now).run();
+      "UPDATE publish_jobs SET updated_at=? WHERE id=? AND status='queued' AND scheduled_at IS NOT NULL AND scheduled_at<=? AND updated_at<=?"
+    ).bind(now,job.id,now,now-60).run();
     if(Number(claim.meta?.changes||0)!==1)continue;
     try{
       await env.JOBS.send({type:"publish_video",job_id:job.id});
       dispatchedSchedules++;
     }catch(error){
       await env.DB.prepare("UPDATE publish_jobs SET scheduled_at=?,error_message=?,updated_at=? WHERE id=? AND status='queued'")
-        .bind(now+60,String(error?.message||error).slice(0,400),now,job.id).run();
+        .bind(job.scheduled_at,String(error?.message||error).slice(0,400),now,job.id).run();
     }
   }
 
@@ -2848,7 +2876,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, calendarInput, recoverKnownPublishStatuses, processYouTubeStatusMessage };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, calendarInput, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired };
 
 export default {
   async queue(batch, env) {
