@@ -2,8 +2,9 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm, writeFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { inspectSceneSimilarity } from './scene-similarity.mjs';
 
-export const RENDER_PROFILE = 'native-cinematic-v5';
+export const RENDER_PROFILE = 'native-cinematic-v6';
 // Resolve a bounded camera vocabulary from the storyboard, never raw filter text.
 export function sceneDirection(scene,index){
  const hint=String(scene?.camera_direction||'').toLowerCase().trim();
@@ -23,6 +24,17 @@ export function sceneDirection(scene,index){
 export function transitionFrames(frames,fps){
  if(!Number.isInteger(frames)||frames<1||![24,30].includes(fps))throw Error('Invalid transition timing');
  return Math.max(0,Math.min(Math.round(fps*.16),Math.floor((frames-1)/4)));
+}
+export function sceneGrade(style){
+ return style==='anime'?'eq=contrast=1.025:saturation=1.035:brightness=0.0': 'eq=contrast=1.015:saturation=1.015:brightness=0.0';
+}
+// Adjust the speed of the camera, not the spoken scene timing.
+export function sceneMotion(scene,frames,fps,mode){
+ if(mode==='off'||mode==='gentle')return mode;
+ const seconds=frames/fps,text=String(scene?.visual_prompt||'').toLowerCase();
+ if(seconds<2.5||/\b(quiet|intimate|stillness|contemplative)\b/.test(text))return 'gentle';
+ if(seconds>=4&&/\b(chase|sprint|explosion|running|pursuit)\b/.test(text))return 'dynamic';
+ return mode;
 }
 export const AUDIO_MASTER_FILTER='loudnorm=I=-16:TP=-1.5:LRA=7,aresample=48000';
 export function allocateSceneFrames(weights, seconds, fps=30) {
@@ -72,7 +84,11 @@ export function buildCaptionAss(cues,duration,width,height){
     if(!text)return null;
     const fade=Math.min(70,Math.floor((end-start)*1000/5));
     const animation=fade>=15?'{\\fad('+fade+','+fade+')}':'';
-    return 'Dialogue: 0,'+assTime(start)+','+assTime(end)+',Default,,0,0,0,,'+animation+text;
+    // Editorial emphasis, not invented word-level speech alignment.
+    const parts=text.split(' ');
+    const emphasis=parts.length>=3?parts.findIndex(w=>w.length>=6):-1;
+    if(emphasis>=0)parts[emphasis]='{\\c&H00D7FF&}'+parts[emphasis]+'{\\c&HFFFFFF&}';
+    return 'Dialogue: 0,'+assTime(start)+','+assTime(end)+',Default,,0,0,0,,'+animation+parts.join(' ');
   }).filter(Boolean);
   if(!rows.length)throw Error('No usable caption cues');
   return header+rows.join('\n')+'\n';
@@ -83,13 +99,14 @@ function probe(path){
 function ffmpeg(args,cwd){
   execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-nostdin','-y',...args],{cwd,timeout:180000,maxBuffer:2*1024*1024,stdio:['ignore','pipe','pipe']});
 }
-export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=720,fps=30,motion='cinematic'}){
+export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=720,fps=30,motion='cinematic',style='anime'}){
   if(!Array.isArray(scenes)||!scenes.length||scenes.length>20)throw Error('Invalid scenes');
   if(![480,720,1080].includes(quality)||![24,30].includes(fps))throw Error('Unsupported render profile');
   const width=quality,height=quality===480?854:quality===720?1280:1920;
   const voice=resolve(voicePath),output=resolve(outputPath);
   const images=scenes.map(s=>resolve(s.imagePath));
   if(output===voice||images.includes(output))throw Error('Output must not overwrite input assets');
+  const similarity=inspectSceneSimilarity(images);
   const voiceMeta=probe(voice);
   const seconds=Number(voiceMeta.format?.duration);
   if(!voiceMeta.streams?.some(s=>s.codec_type==='audio'))throw Error('Voice asset has no audio stream');
@@ -102,7 +119,7 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
       if((await stat(image)).size<=0)throw Error('Empty scene image '+(i+1));
       const segment='scene-'+String(i).padStart(3,'0')+'.mp4';
       const direction=sceneDirection(scenes[i],i);
-      let filter=cameraFilter(width,height,fps,frames[i],i,motion,direction.shot);
+      let filter=cameraFilter(width,height,fps,frames[i],i,sceneMotion(scenes[i],frames[i],fps,motion),direction.shot)+','+sceneGrade(style);
       const fade=transitionFrames(frames[i],fps);
       // Short dips only when explicitly requested; cuts remain the default.
       // Both halves fit inside allocated frames, preserving the audio timeline.
@@ -126,6 +143,6 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
     const rendered=probe(output),v=rendered.streams?.find(s=>s.codec_type==='video'),a=rendered.streams?.find(s=>s.codec_type==='audio');
     if(!v||!a||v.width!==width||v.height!==height||v.codec_name!=='h264'||Math.abs(Number(rendered.format.duration)-seconds)>.15)throw Error('Native render validation failed');
     ffmpeg(['-xerror','-i',output,'-f','null','-'],work);
-    return {profile:RENDER_PROFILE,width,height,fps,audio_mastering:{target_lufs:-16,true_peak_target_db:-1.5},frames:frames.reduce((a,b)=>a+b,0),duration:Number(rendered.format.duration),bytes:(await stat(output)).size};
+    return {profile:RENDER_PROFILE,width,height,fps,similarity,audio_mastering:{target_lufs:-16,true_peak_target_db:-1.5},frames:frames.reduce((a,b)=>a+b,0),duration:Number(rendered.format.duration),bytes:(await stat(output)).size};
   }finally{await rm(work,{recursive:true,force:true});}
 }
