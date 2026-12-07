@@ -16,7 +16,8 @@ test('scene frames cover exact total without gaps or rounding drift',()=>{
 });
 test('camera path oversamples and renders exactly the allotted frames',()=>{
   const filter=cameraFilter(720,1280,30,90,0);
-  assert.match(filter,/scale=1440:2560/);
+  assert.match(filter,/scale=2880:5120/);
+  assert.match(filter,/format=yuv444p,zoompan/);
   assert.match(filter,/:d=90:s=720x1280:fps=30/);
   assert.ok(!cameraFilter(720,1280,30,90,0,'off').includes('zoompan'));
 });
