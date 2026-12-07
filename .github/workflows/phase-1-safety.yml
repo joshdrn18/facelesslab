@@ -2,10 +2,10 @@ name: FacelessLab Phase 1 Safety Tests
 on:
   push:
     branches: ['upgrade/phase-1-safety']
-    paths: ['src/**', 'tests/**', 'migrations/**', '.github/workflows/phase-1-safety.yml']
+    paths: ['src/**', 'tests/**', 'migrations/**', 'scripts/native-cinematic-render.mjs', '.github/workflows/phase-1-safety.yml']
   pull_request:
     branches: [main]
-    paths: ['src/**', 'tests/**', 'migrations/**', '.github/workflows/phase-1-safety.yml']
+    paths: ['src/**', 'tests/**', 'migrations/**', 'scripts/native-cinematic-render.mjs', '.github/workflows/phase-1-safety.yml']
 permissions:
   contents: read
 concurrency:
@@ -24,3 +24,13 @@ jobs:
         run: node --check src/index.js
       - name: Run offline safety and SQLite regression tests
         run: node --test tests/phase-1-safety.test.mjs tests/publish-reconciliation.test.mjs tests/text-provider-registry.test.mjs tests/script-quality.test.mjs
+
+      - name: Verify native media tools
+        run: |
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update -q
+            sudo apt-get install -y ffmpeg
+          fi
+          ffmpeg -hide_banner -filters | grep -E '[[:space:]]ass[[:space:]]'
+      - name: Run offline cinematic render tests
+        run: node --test tests/native-cinematic-render.test.mjs
