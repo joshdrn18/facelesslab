@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { inspectMedia } from './media-quality-inspector.mjs';
 const BASE='https://facelesslab-api.joshdrn18.workers.dev', SITE='https://facelesslab.pages.dev/';
 const email=process.env.FACELESSLAB_EMAIL,password=process.env.FACELESSLAB_PASSWORD;
 const mode=process.env.FACELESSLAB_MODE||'private';
@@ -210,7 +211,9 @@ try{
  const video=result.streams.find(s=>s.codec_type==='video'),audio=result.streams.find(s=>s.codec_type==='audio'),duration=Number(result.format.duration);
  if(!video||!audio||video.height<=video.width||!Number.isFinite(Number(result.format.size))||Number(result.format.size)<10000||Number(result.format.size)>85*1024*1024||!Number.isFinite(duration)||duration<10||duration>181||video.codec_name!=='h264')throw new Error('Rendered file failed video/audio validation');
  if(Math.abs(Number(audio.duration||duration)-duration)>2)throw new Error('Audio/video duration mismatch');
- execFileSync('ffmpeg',['-v','error','-xerror','-i',file,'-f','null','-'],{timeout:120000});
+ const quality=inspectMedia(file,{width:720,height:1280,fps:30});
+ console.log('Media quality gate: '+JSON.stringify(quality));
+ if(!quality.passed)throw Error('Media quality gate rejected video: '+quality.errors.join(', ')+'; no backup or upload queued');
  console.log('Native media verification: '+JSON.stringify({width:video.width,height:video.height,duration,audio:audio.codec_name,video:video.codec_name,size:Number(result.format.size)}));
  if(mode==='render-only'){
   console.log('Render-only pilot passed; no new AI, backup or publishing requests allowed.');
