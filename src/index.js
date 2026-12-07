@@ -2228,7 +2228,8 @@ async function handle(request, env) {
             start: Number(start.toFixed(3)),
             end: Number(end.toFixed(3)),
             text,
-            ...(textId ? { text_id: textId } : {})
+            ...(textId ? { text_id: textId } : {}),
+            ...(text===String(previousCue.text||"").trim()&&Math.abs(start-Number(previousCue.start))<.001&&Math.abs(end-Number(previousCue.end))<.001&&Array.isArray(previousCue.words)?{words:previousCue.words}:{})
           });
         }
         subtitleData.cues = cues;
@@ -2310,7 +2311,7 @@ async function handle(request, env) {
               .replace(/\\s+([’'])/g, "$1")
               .replace(/\\s+(:)/g, "$1")
               .trim();
-            cues.push({ index: cues.length + 1, start: Number(start.toFixed(3)), end: Number(end.toFixed(3)), text });
+            cues.push({ index: cues.length + 1, start: Number(start.toFixed(3)), end: Number(end.toFixed(3)), text, words:group.map(w=>({word:w.word,start:Number(w.start.toFixed(3)),end:Number(w.end.toFixed(3))})) });
             group = [];
           };
           for (const item of words) {
@@ -2353,7 +2354,7 @@ async function handle(request, env) {
         const matchScore = expectedTokens.length ? matchedTokens / expectedTokens.length : 1;
         const whisperDuration = Number(Math.max(...cues.map(cue => cue.end)).toFixed(3));
         let subtitleSource = "whisper-audio";
-        let timingMode = "audio-aligned";
+        let timingMode = words.length?"word-timestamps":"audio-aligned";
         // Bad ASR can produce plausible timestamps but completely wrong words.
         // Prefer the approved script over visibly corrupted captions.
         if (sourceNarration && matchScore < 0.72) {
