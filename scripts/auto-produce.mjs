@@ -139,7 +139,7 @@ try{
   if(!checkpoint.ready)throw new Error('Saved asset checkpoint incomplete; no generation or render started. Inspect missing stages in the checkpoint.');
   savedAssets={scriptState,voice,visuals,subtitles};
   if(mode==='public'){
-   checkpointTitle='FL-CP-native-v1-'+id+'-'+createHash('sha256').update(checkpointIdentity(id,scriptState,voice,visuals,subtitles)).digest('hex');
+   checkpointTitle='FL-CP-'+RENDER_PROFILE+'-'+id+'-'+createHash('sha256').update(checkpointIdentity(id,scriptState,voice,visuals,subtitles)).digest('hex');
    recoveredBackup=findCheckpoint(await api('/api/video-backups'),checkpointTitle);
   }
  }
@@ -218,7 +218,7 @@ try{
  let backup=recoveredBackup;
  if(checkpointTitle){
   const [freshScript,voice,visuals,subtitles]=await Promise.all(['script','voice','visuals','subtitles'].map(stage=>api('/api/projects/'+id+'/'+stage)));
-  const freshTitle='FL-CP-native-v1-'+id+'-'+createHash('sha256').update(checkpointIdentity(id,freshScript,voice,visuals,subtitles)).digest('hex');
+  const freshTitle='FL-CP-'+RENDER_PROFILE+'-'+id+'-'+createHash('sha256').update(checkpointIdentity(id,freshScript,voice,visuals,subtitles)).digest('hex');
   if(freshTitle!==checkpointTitle)throw Error('Source assets changed during rendering; do not reuse or publish stale checkpoint');
  }
  if(!backup){
