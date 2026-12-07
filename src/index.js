@@ -398,6 +398,62 @@ async function callAiProvider(env, provider, prompt, systemPrompt = null, temper
   }
 }
 
+const SCRIPT_QUALITY_VERSION="script-qc-v1";
+function normalizedWords(value){
+  return String(value||"").normalize("NFKC").toLowerCase().replace(/[\u2018\u2019]/g,"'").match(/[\p{L}\p{N}]+(?:'[\p{L}\p{N}]+)*/gu)||[];
+}
+function inspectScriptQuality(script,project={},continuation=null){
+  const errors=[],warnings=[];
+  const words=normalizedWords(script?.narration);
+  const target=Number(project.duration_seconds)||45;
+  const scenes=Array.isArray(script?.scenes)?script.scenes:[];
+  if(!script||typeof script!=="object"||Array.isArray(script))errors.push("INVALID_SCRIPT");
+  if(!String(script?.title||"").trim())errors.push("MISSING_TITLE");
+  if(!words.length)errors.push("EMPTY_NARRATION");
+  if(String(script?.narration||"").length>2000)errors.push("TTS_CHARACTER_LIMIT");
+  if(scenes.length<3||scenes.length>20)errors.push("INVALID_SCENE_COUNT");
+  else if(scenes.length<5||scenes.length>7)warnings.push("SCENE_COUNT_OUTSIDE_TARGET");
+  let duration=0;
+  const prompts=new Set();
+  const spoken=[];
+  for(let i=0;i<scenes.length;i++){
+    const scene=scenes[i]||{},n=i+1;
+    if(Number(scene.scene)!==n)errors.push("SCENE_ORDER_"+n);
+    const seconds=Number(scene.duration_seconds);
+    if(!Number.isFinite(seconds)||seconds<=0||seconds>60)errors.push("SCENE_DURATION_"+n);else duration+=seconds;
+    const speech=normalizedWords(scene.voiceover);
+    if(!speech.length)errors.push("MISSING_SCENE_VOICE_"+n);
+    spoken.push(...speech);
+    const visual=normalizedWords(scene.visual_prompt).join(" ");
+    if(!visual)errors.push("MISSING_VISUAL_PROMPT_"+n);
+    else if(prompts.has(visual))errors.push("DUPLICATE_VISUAL_PROMPT_"+n);
+    prompts.add(visual);
+    if(normalizedWords(scene.on_screen_text).length>8)warnings.push("LONG_SCREEN_TEXT_"+n);
+  }
+  if(words.join(" ")!==spoken.join(" "))errors.push("NARRATION_SCENE_MISMATCH");
+  if(Math.abs(duration-target)>Math.max(5,target*.2))warnings.push("SCENE_TIMING_OUTSIDE_TARGET");
+  const wps=words.length/target;
+  if(wps<1.65||wps>2.85)warnings.push("NARRATION_PACING_OUTSIDE_TARGET");
+  if(/\b(imagine this|in this video|let us dive in)\b/i.test(String(script?.narration||"")))warnings.push("GENERIC_OPENING_OR_FILLER");
+  if(continuation){
+    const episode=Number(project.episode_number||2);
+    const titleEpisode=String(script?.title||"").match(/^Part\s+(\d+)\b/i);
+    if(!titleEpisode||Number(titleEpisode[1])!==episode)errors.push("INCORRECT_EPISODE_NUMBER");
+    if(!String(script?.ending_state||"").trim()||!String(script?.series_summary||"").trim())errors.push("MISSING_CONTINUITY_STATE");
+    const previous=normalizedWords(continuation.previous_narration);
+    const priorSet=new Set();
+    for(let i=0;i+8<=previous.length;i++)priorSet.add(previous.slice(i,i+8).join(" "));
+    let repeated=0,total=0;
+    for(let i=0;i+8<=words.length;i++){total++;if(priorSet.has(words.slice(i,i+8).join(" ")))repeated++;}
+    if(total>=10&&repeated/total>.65)errors.push("PREVIOUS_EPISODE_RECYCLED");
+    const previousCast=Array.isArray(continuation.previous_characters)?continuation.previous_characters:[];
+    const cast=Array.isArray(script?.characters)?script.characters:[];
+    const ids=new Set(cast.map(c=>String(c?.id||"").trim().toLowerCase()).filter(Boolean));
+    if(previousCast.some(c=>c?.id&&!ids.has(String(c.id).trim().toLowerCase())))warnings.push("ESTABLISHED_CAST_CHANGED");
+  }
+  return {version:SCRIPT_QUALITY_VERSION,passed:errors.length===0,errors,warnings,metrics:{word_count:words.length,scene_count:scenes.length,scene_seconds:Math.round(duration*100)/100,words_per_second:Math.round(wps*100)/100}};
+}
+
 async function generateScriptWithProviders(env, project, continuation = null) {
   const targetSeconds = Number(project.duration_seconds) || 45;
   const targetWords = Math.round(targetSeconds * 2.25);
@@ -433,6 +489,7 @@ async function generateScriptWithProviders(env, project, continuation = null) {
       "SERIES STORY SO FAR: " + String(continuation.series_summary || continuation.previous_narration || "").slice(-2200),
       "CHARACTER BIBLE — preserve names, faces, hairstyles, clothing, personalities and relationships exactly: " + String(continuation.character_bible || "Preserve the same established characters and designs.").slice(0,1200),
       "EXACT ENDING STATE OF LAST EPISODE: " + String(continuation.ending_state || continuation.previous_ending_voiceover || "").slice(0,900),
+      "ESTABLISHED CHARACTER CAST (preserve stable IDs and visual identities): " + JSON.stringify(Array.isArray(continuation.previous_characters)?continuation.previous_characters:[]).slice(0,2400),
       "LAST SHOT VISUAL DESCRIPTION: " + String(continuation.previous_ending_visual_prompt || "").slice(0,800),
       "CONTINUITY RULES: Open on the same moment, place and action where the previous episode ended. Carry forward unresolved actions and emotional stakes. Do not repeat the opening, summarize the previous episode, change character identities, outfits or visual world without story reason, or resolve the cliffhanger immediately. Advance the plot naturally. Make the final scene lead clearly into a possible next episode. Return updated series_summary, character_bible and ending_state for the next continuation."
     ] : [])
@@ -441,11 +498,16 @@ async function generateScriptWithProviders(env, project, continuation = null) {
   if(!providers.length)throw providerFailure("TEXT_PROVIDER_NOT_ELIGIBLE",0,"No eligible text provider is configured.");
   let lastError;
   for(const provider of providers){
-    try{return {script:await runTextProvider(env,provider,prompt),provider:provider.name,model:provider.model};}
+    try{
+      const script=await runTextProvider(env,provider,prompt);
+      const quality=inspectScriptQuality(script,project,continuation);
+      if(!quality.passed)throw providerFailure("SCRIPT_QUALITY_REJECTED",0,"Script quality gate rejected: "+quality.errors.join(", "));
+      return {script,quality,provider:provider.name,model:provider.model};
+    }
     catch(error){
       lastError=error;
       // Do not use fallback to circumvent billing, authentication or rate limits.
-      if(error?.code==="TEXT_DAILY_BUDGET_STOP"||[401,402,403,429].includes(error?.status))throw error;
+      if(["TEXT_DAILY_BUDGET_STOP","SCRIPT_QUALITY_REJECTED"].includes(error?.code)||[401,402,403,429].includes(error?.status))throw error;
     }
   }
   throw lastError||providerFailure("TEXT_PROVIDER_FAILED",0,"Text providers unavailable.");
@@ -487,7 +549,7 @@ async function translateSubtitleCues(env, cues) {
         break;
       } catch (error) {
         lastError = error;
-        if(error?.code==="TEXT_DAILY_BUDGET_STOP"||[401,402,403,429].includes(error?.status))throw error;
+        if(["TEXT_DAILY_BUDGET_STOP","SCRIPT_QUALITY_REJECTED"].includes(error?.code)||[401,402,403,429].includes(error?.status))throw error;
       }
     }
     if (!result) {
@@ -533,14 +595,14 @@ async function processScriptQueueMessage(message, env) {
    return {id,name,role:String(c?.role||"").trim().slice(0,180),visual_identity:String(c?.visual_identity||"").trim().slice(0,600),signature_outfit:String(c?.signature_outfit||"").trim().slice(0,350),distinctive_features:String(c?.distinctive_features||"").trim().slice(0,350)};
   }).filter(c=>c.name&&c.visual_identity);
   if(!script||typeof script!=="object"||!Array.isArray(script.scenes)||!script.narration)throw new Error("AI response is missing required script fields.");
-  await env.DB.prepare("UPDATE generations SET status='completed',output_json=?,error_message=NULL,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(JSON.stringify({...script,_provider:result.provider,_provider_type:"external-api",_model:result.model}),generationId,userId).run();
+  await env.DB.prepare("UPDATE generations SET status='completed',output_json=?,error_message=NULL,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(JSON.stringify({...script,_quality:result.quality,_provider:result.provider,_provider_type:"external-api",_model:result.model}),generationId,userId).run();
   await env.DB.prepare("UPDATE projects SET status='completed',updated_at=unixepoch() WHERE id=? AND user_id=?").bind(projectId,userId).run();
   console.log(JSON.stringify({event:"background_script_completed",generation_id:generationId,project_id:projectId}));
   message.ack();
  }catch(error){
   const detail=String(error?.message||error).slice(0,500),attempts=Number(message.attempts||1);
   console.error(JSON.stringify({event:"background_script_attempt_failed",generation_id:generationId,attempts,error:detail}));
-  if(attempts>=3||error?.code==="TEXT_PROVIDER_NOT_ELIGIBLE"||error?.code==="TEXT_PROVIDER_COOLDOWN"||error?.code==="TEXT_DAILY_BUDGET_STOP"||[401,402,403,429].includes(error?.status)){
+  if(attempts>=3||error?.code==="TEXT_PROVIDER_NOT_ELIGIBLE"||error?.code==="TEXT_PROVIDER_COOLDOWN"||error?.code==="TEXT_DAILY_BUDGET_STOP"||error?.code==="SCRIPT_QUALITY_REJECTED"||[401,402,403,429].includes(error?.status)){
    await env.DB.prepare("UPDATE generations SET status='failed',error_message=?,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(detail,generationId,userId).run();
    await env.DB.prepare("UPDATE projects SET status='failed',updated_at=unixepoch() WHERE id=? AND user_id=?").bind(projectId,userId).run();
    message.ack();
@@ -2369,21 +2431,25 @@ async function handle(request, env) {
       const lastScene = previousScenes[previousScenes.length-1] || {};
       const visualRows = await env.DB.prepare("SELECT output_json FROM generations WHERE project_id=? AND user_id=? AND stage='visuals' AND status='completed' ORDER BY created_at DESC LIMIT 30").bind(parentId,user.id).all();
       let endingVisual = null, endingVisualSceneNumber = null, characterReferenceObjectKey = null;
+      let exactEndingFound=false;
       for (const row of (visualRows.results||[])) {
         try {
           const meta=JSON.parse(row.output_json||"{}");
           if(!characterReferenceObjectKey&&meta.character_reference_object_key)characterReferenceObjectKey=meta.character_reference_object_key;
           if(!characterReferenceObjectKey&&Number(meta.scene_number)===1&&meta.object_key)characterReferenceObjectKey=meta.object_key;
           if(!endingVisual&&meta.object_key){endingVisual=meta;endingVisualSceneNumber=Number(meta.scene_number)||null;}
-          if(Number(meta.scene_number)===Number(lastScene.scene)&&meta.object_key){endingVisual=meta;endingVisualSceneNumber=Number(meta.scene_number)||null;}
+          if(!exactEndingFound&&Number(meta.scene_number)===Number(lastScene.scene)&&meta.object_key){endingVisual=meta;endingVisualSceneNumber=Number(meta.scene_number)||null;exactEndingFound=true;}
         } catch {}
       }
       const episodeNumber = Math.max(1,Number(parent.episode_number)||1)+1;
-      const rootProjectId = parent.parent_project_id || parent.id;
+      let priorContinuity={};
+      try{priorContinuity=JSON.parse(parent.continuity_json||"{}")||{};}catch{}
+      const rootProjectId = priorContinuity.root_project_id || parent.parent_project_id || parent.id;
       const rootTitle = String(parent.title||"Untitled series").replace(/\s+—\s+Part\s+\d+$/i,"");
       const continuity = {
         root_project_id:rootProjectId, episode_number:episodeNumber, previous_project_id:parentId,
         previous_title:previousScript.title||parent.title,
+        previous_characters:(Array.isArray(previousScript.characters)?previousScript.characters:[]).slice(0,8).map(c=>({id:String(c?.id||"").slice(0,80),name:String(c?.name||"").slice(0,80),visual_identity:String(c?.visual_identity||"").slice(0,350),signature_outfit:String(c?.signature_outfit||"").slice(0,200)})).filter(c=>c.id&&c.name),
         previous_narration:String(previousScript.narration||"").slice(-2600),
         previous_ending_voiceover:String(lastScene.voiceover||"").slice(0,900),
         previous_ending_visual_prompt:String(lastScene.visual_prompt||endingVisual?.prompt||"").slice(0,1000),
@@ -2544,7 +2610,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality };
 
 export default {
   async queue(batch, env) {
