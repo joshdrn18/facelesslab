@@ -1,0 +1,34 @@
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { renderCinematic, RENDER_PROFILE } from './native-cinematic-render.mjs';
+
+export async function renderSavedEpisode({projectId,scriptState,voice,visuals,subtitles,workdir,outputPath,download,render=renderCinematic}){
+ if(!/^[a-f0-9-]{36}$/i.test(projectId)||typeof download!=='function')throw Error('Invalid saved episode');
+ const script=scriptState?.script;
+ const ordered=Array.isArray(script?.scenes)?[...script.scenes].sort((a,b)=>Number(a.scene)-Number(b.scene)):[];
+ if(!ordered.length||ordered.length>20||ordered.some((s,i)=>Number(s.scene)!==i+1))throw Error('Invalid scene order');
+ const meta=Array.isArray(visuals?.visuals)?visuals.visuals:[];
+ const audio=voice?.voice;
+ const captions=subtitles?.subtitles?.cues;
+ if(!audio?.generation_id||!Array.isArray(captions)||!captions.length)throw Error('Saved audio or captions missing');
+ const sceneMeta=ordered.map(scene=>{
+  const matches=meta.filter(m=>Number(m.scene_number)===Number(scene.scene));
+  if(matches.length!==1||!/^[a-f0-9-]{36}$/i.test(matches[0].generation_id||''))throw Error('Missing or ambiguous scene visual '+scene.scene);
+  return matches[0];
+ });
+ const weights=ordered.map(s=>String(s.voiceover||'').trim().split(/\s+/).filter(Boolean).length);
+ const chosen=weights.every(w=>w>0)?weights:ordered.map(s=>Number(s.duration_seconds));
+ if(chosen.some(w=>!Number.isFinite(w)||w<=0))throw Error('Invalid scene duration weights');
+ const root='/api/projects/'+projectId;
+ const voicePath=join(workdir,'native-voice');
+ await writeFile(voicePath,await download(root+'/voice/audio',20*1024*1024));
+ const scenes=[];
+ for(let i=0;i<ordered.length;i++){
+  const imagePath=join(workdir,'native-scene-'+i);
+  await writeFile(imagePath,await download(root+'/visuals/'+sceneMeta[i].generation_id+'/image',8*1024*1024));
+  scenes.push({imagePath,weight:chosen[i]});
+ }
+ return render({scenes,voicePath,cues:captions.map(c=>({start:Number(c.start),end:Number(c.end),text:String(c.text||'')})),outputPath,quality:720,fps:30,motion:'cinematic'});
+}
+
+export { RENDER_PROFILE };
