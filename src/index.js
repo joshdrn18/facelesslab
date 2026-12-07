@@ -658,6 +658,21 @@ async function commandCenterSnapshot(env,now=Date.now()){
  return {checked_at:new Date(now).toISOString(),source:"D1 operational records; no live inference or billing probe",controls:{publishing_paused:env.PUBLISHING_PAUSED==="true",status_recovery_enabled:env.PUBLISH_STATUS_RECOVERY_ENABLED==="true",public_research_configured:env.YOUTUBE_RESEARCH_ENABLED==="true"&&Boolean(env.YOUTUBE_RESEARCH_API_KEY)},production,publishing,providers,budget,editorial};
 }
 
+function performanceFeedback(videos){
+ const observed=n=>typeof n==="number"&&Number.isFinite(n)&&n>=0?n:null;
+ const cohort=(Array.isArray(videos)?videos:[]).filter(v=>observed(v.engaged_views)!==null&&v.engaged_views>=100&&observed(v.average_view_percentage)!==null&&observed(v.average_view_duration)!==null&&v.average_view_duration>0);
+ if(cohort.length<3)return {available:false,eligible_videos:cohort.length,reason:"Need at least three reported videos with 100 engaged views and watch metrics each.",experiments:[]};
+ const median=values=>{const a=[...values].sort((x,y)=>x-y),i=Math.floor(a.length/2);return a.length%2?a[i]:(a[i-1]+a[i])/2;};
+ const baseline=median(cohort.map(v=>v.average_view_percentage));
+ const entries=cohort.map(v=>({video_id:v.video_id,title:v.title,engaged_views:v.engaged_views,average_view_percentage:v.average_view_percentage,average_view_duration:v.average_view_duration,watch_minutes:observed(v.watch_minutes),delta_percentage_points:Number((v.average_view_percentage-baseline).toFixed(1))})).sort((a,b)=>b.average_view_percentage-a.average_view_percentage);
+ const strongest=entries[0],weakest=entries.at(-1);
+ const experiments=[];
+ if(strongest.average_view_percentage-weakest.average_view_percentage>=10){
+  experiments.push({name:"Opening and pacing",hypothesis:"A more direct opening and fewer redundant beats may improve average percentage viewed.",reference_video_id:strongest.video_id,comparison_video_id:weakest.video_id,change:"Test one opening style on a new original episode; hold duration range, format and publishing slot as consistent as possible.",metric:"average_view_percentage",minimum_engaged_views:100,minimum_videos_per_variant:3,decision:"Review matched-age observations manually. No automatic winner or publishing change."});
+ }
+ return {available:true,eligible_videos:entries.length,median_average_view_percentage:Number(baseline.toFixed(2)),videos:entries,experiments,limitations:"Descriptive comparison of reported top videos, not causal attribution. Average view percentage is not first-seconds retention or swipe rate; loops can exceed 100%. No automatic model training or strategy mutation."};
+}
+
 async function generateScriptWithProviders(env, project, continuation = null) {
   const targetSeconds = Number(project.duration_seconds) || 45;
   const targetWords = Math.round(targetSeconds * 2.25);
@@ -2006,7 +2021,27 @@ async function handle(request, env) {
         const observed=value=>value!==null&&value!==undefined&&value!==""&&Number.isFinite(Number(value))&&Number(value)>=0?Number(value):null;
         const dailyRows=daily.map(d=>({date:String(d.day||""),views:observed(d.views),likes:observed(d.likes),comments:observed(d.comments),subscribers_gained:observed(d.subscribersGained)}));
         const topVideos=top.map(v=>({video_id:String(v.video||""),title:titles[String(v.video||"")]||"YouTube video",views:observed(v.views),likes:observed(v.likes),comments:observed(v.comments),shares:observed(v.shares),subscribers_gained:observed(v.subscribersGained)}));
-        return json({ok:true,source:"youtube_analytics_api",range,start_date:startDate,end_date:endDate,totals:{views,likes,comments,shares,subscribers_gained:n("subscribersGained"),engagement_rate:views?Number(((likes+comments+shares)/views*100).toFixed(2)):0},daily:dailyRows,top_videos:topVideos,content_intelligence:buildContentIntelligence(topVideos,dailyRows,endDate),checked_at:new Date().toISOString()});
+        // Optional watch-metric report. Failure must not hide existing analytics.
+        let watchMetricsAvailable=false;
+        if(url.searchParams.get("learning")==="true"&&topIds.length){
+          try{
+            const eligibleIds=topIds.filter(id=>/^[A-Za-z0-9_-]{11}$/.test(id)).slice(0,10);
+            if(eligibleIds.length){
+              const rows=await queryReport({metrics:"engagedViews,estimatedMinutesWatched,averageViewDuration,averageViewPercentage",dimensions:"video",filters:"video=="+eligibleIds.join(","),sort:"-engagedViews",maxResults:"10"});
+              const watch=new Map(rows.map(v=>[String(v.video),v]));
+              for(const v of topVideos){
+                const w=watch.get(v.video_id);
+                v.engaged_views=observed(w?.engagedViews);
+                v.watch_minutes=observed(w?.estimatedMinutesWatched);
+                v.average_view_duration=observed(w?.averageViewDuration);
+                v.average_view_percentage=observed(w?.averageViewPercentage);
+              }
+              watchMetricsAvailable=true;
+            }
+          }catch{/* unavailable, never substitute estimated watch data */}
+        }
+
+        return json({ok:true,source:"youtube_analytics_api",range,start_date:startDate,end_date:endDate,totals:{views,likes,comments,shares,subscribers_gained:n("subscribersGained"),engagement_rate:views?Number(((likes+comments+shares)/views*100).toFixed(2)):0},daily:dailyRows,top_videos:topVideos,content_intelligence:buildContentIntelligence(topVideos,dailyRows,endDate),performance_learning:watchMetricsAvailable?performanceFeedback(topVideos):{available:false,reason:"Watch metrics not requested or unavailable.",experiments:[]},checked_at:new Date().toISOString()});
       }catch(error){return json({ok:false,error:String(error?.message||error).slice(0,500),range,start_date:startDate,end_date:endDate},502);}
     }
     const connectMatch=path.match(new RegExp("^/api/publishing/connect/(youtube|tiktok)$"));
@@ -2897,7 +2932,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, calendarInput, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, commandCenterSnapshot };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, calendarInput, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, commandCenterSnapshot, performanceFeedback };
 
 export default {
   async queue(batch, env) {
