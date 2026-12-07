@@ -2,10 +2,10 @@ name: FacelessLab Phase 1 Safety Tests
 on:
   push:
     branches: ['upgrade/phase-1-safety']
-    paths: ['src/**', 'tests/**', '.github/workflows/phase-1-safety.yml']
+    paths: ['src/**', 'tests/**', 'migrations/**', '.github/workflows/phase-1-safety.yml']
   pull_request:
     branches: [main]
-    paths: ['src/**', 'tests/**', '.github/workflows/phase-1-safety.yml']
+    paths: ['src/**', 'tests/**', 'migrations/**', '.github/workflows/phase-1-safety.yml']
 permissions:
   contents: read
 concurrency:
@@ -17,7 +17,10 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Check Worker syntax
         run: node --check src/index.js
-      - name: Run mocked safety regression tests
+      - name: Run offline safety and SQLite regression tests
         run: node --test tests/phase-1-safety.test.mjs tests/publish-reconciliation.test.mjs tests/text-provider-registry.test.mjs
