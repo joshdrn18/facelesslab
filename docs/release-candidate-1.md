@@ -28,3 +28,12 @@
 - Production D1 migrations, Worker deployment, Pages deployment and real-content render verification have not yet been performed.
 - Public research remains opt-in; no additional paid resources or channel allowance.
 - Existing automated status recovery is configuration-controlled. Full user-facing visual review and production buffer remain incomplete.
+
+## Production migration evidence — 2026-12-08 MYT
+
+- Budget audit run [47928060754](https://github.com/joshdrn18/facelesslab/actions/runs/47928060754), second attempt: PASS. Reported billed cost USD 0, 33 billing records through 2026-12-06, account plan and resource headroom checks passed, R2 bytes 2,579,563,207, infrequent access bytes 0.
+- Production D1 additive migrations 0010–0014 applied via Cloudflare API (14 successful SQL statements). Six new tables, two new publish columns, and six named indexes verified.
+- Before/after row counts: users 1/1; projects 33/33; generations 320/320; publish_jobs 16/16; production_schedules 1/1. Active generation, publication and production jobs: zero before and after. Row counts do not prove byte-for-byte data identity.
+- A fresh Time Travel bookmark was acquired immediately before schema writes. Keep the recovery reference in the operator's release log; no restore was performed.
+- **Important:** applied via API, not Wrangler's migration ledger. Do not blindly run `wrangler d1 migrations apply --remote` or re-execute 0013 ALTER TABLE statements. Inspect actual schema and reconcile migration tracking before any future migration mechanism change.
+- Production Worker and Pages still run their previous versions; no production code deployment or new video upload has occurred in this migration step. Recheck billing/resource headroom and active jobs before Worker deployment.
