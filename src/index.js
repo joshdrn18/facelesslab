@@ -1463,7 +1463,7 @@ async function handle(request, env) {
         const rows=await env.DB.prepare("SELECT status,COUNT(*) AS count FROM publish_jobs GROUP BY status").all();
         const uncertain=await env.DB.prepare("SELECT COUNT(*) AS count FROM publish_jobs WHERE status='uploading' AND (provider_post_id IS NULL OR provider_post_id='')").first();
         const stalled=await env.DB.prepare("SELECT COUNT(*) AS count FROM publish_jobs WHERE status='queued' AND scheduled_at IS NULL AND updated_at<=unixepoch()-1800").first();
-        return json({ok:true,paused:env.PUBLISHING_PAUSED==="true",automatic_status_recovery:env.PUBLISH_STATUS_RECOVERY_ENABLED==="true",statuses:rows.results||[],unknown_uploads:Number(uncertain?.count||0),stalled_queue:Number(stalled?.count||0)});
+        return json({ok:true,pilot_deadline_protection:true,paused:env.PUBLISHING_PAUSED==="true",automatic_status_recovery:env.PUBLISH_STATUS_RECOVERY_ENABLED==="true",statuses:rows.results||[],unknown_uploads:Number(uncertain?.count||0),stalled_queue:Number(stalled?.count||0)});
       }
       if(path==="/api/admin/content-research"&&method==="POST"){
         const input=researchInput(await request.json().catch(()=>null));
