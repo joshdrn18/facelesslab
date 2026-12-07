@@ -1097,6 +1097,9 @@ textarea{line-height:1.65}
      <section class="youtube-analytics-card" style="margin-top:14px" aria-labelledby="performanceLearningTitle">
       <div class="cc-head"><div><span class="content-label">AUDIENCE LEARNING</span><h4 id="performanceLearningTitle" style="margin:6px 0">Performance feedback</h4><p class="muted" style="font-size:11px">Compare reported watch metrics. Suggested experiments require review; no automatic changes to production.</p></div><button class="secondary" id="loadPerformanceLearning" type="button">Analyze watch metrics</button></div>
       <p class="muted" id="performanceLearningNotice" role="status" aria-live="polite">Not requested.</p><div id="performanceLearningResults"></div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px"><button class="secondary" id="saveLearningSnapshot" type="button">Collect &amp; save watch report</button><button class="secondary" id="refreshLearningHistory" type="button">Refresh history</button></div>
+      <div id="learningHistory" style="margin-top:12px"></div>
+
      </section>
      <details class="youtube-analytics-card" style="margin-top:14px" id="publicResearchPanel">
       <summary><b>Public topic research · admin only</b></summary>
@@ -2374,6 +2377,39 @@ $("loadPerformanceLearning")?.addEventListener("click",async()=>{
  button.disabled=true;notice.textContent="Requesting reported watch metrics…";$("performanceLearningResults").textContent="";
  try{const data=await api("/api/publishing/youtube/analytics?range="+encodeURIComponent(range)+"&learning=true");if(range!==($("youtubeAnalyticsRange")?.value||"28d")){renderPerformanceLearning(null);return;}renderYouTubeAnalytics(data);renderPerformanceLearning(data.performance_learning);}
  catch(error){notice.textContent=error.message||"Watch metrics unavailable.";}finally{button.disabled=false;}
+});
+async function refreshLearningHistory(){
+ const host=$("learningHistory");if(!host)return;
+ host.textContent="Loading saved learning reports…";
+ try{
+  const d=await api("/api/content/learning"),weekly=d.weekly;
+  const snapshots=Array.isArray(d.snapshots)?d.snapshots:[],experiments=Array.isArray(d.experiments)?d.experiments:[];
+  host.innerHTML='<section class="cc-card"><h4>Weekly intelligence summary</h4><p class="muted">'+escapeHtml(weekly?.available?weekly.start_date+" – "+weekly.end_date+" · "+weekly.eligible_videos+" eligible videos · "+weekly.median_average_view_percentage+"% median viewed. "+weekly.note:weekly?.reason||"No saved report.")+'</p></section>'+
+  '<h4>Saved reports</h4>'+snapshots.slice(0,12).map(r=>'<article class="cc-card" style="margin-top:8px"><b>'+escapeHtml(r.start_date)+' – '+escapeHtml(r.end_date)+'</b><p class="muted">'+Number(r.range_days)+'-day window · '+Number(r.report.eligible_videos)+' eligible videos · '+Number(r.report.median_average_view_percentage).toFixed(1)+'% median viewed</p>'+(r.report.experiments||[]).map((p,i)=>'<button class="secondary mini-btn" type="button" data-learn-action="save" data-id="'+escapeHtml(r.id)+'" data-index="'+i+'">Plan '+escapeHtml(p.name)+'</button>').join("")+'</article>').join("")+
+  '<h4>Experiment manager</h4>'+(experiments.map(e=>'<article class="cc-card" style="margin-top:8px"><b>'+escapeHtml(e.proposal.name)+' · '+escapeHtml(e.status)+'</b><p>'+escapeHtml(e.proposal.hypothesis)+'</p><p class="muted">'+escapeHtml(e.proposal.change)+'</p>'+(e.review_note?'<p class="muted">Review: '+escapeHtml(e.review_note)+'</p>':'')+'<label class="field">Review notes<textarea maxlength="1000" rows="2" data-learn-note="'+escapeHtml(e.id)+'" placeholder="Record observed results, uncertainty and next action"></textarea></label><button class="secondary mini-btn" type="button" data-learn-action="review" data-id="'+escapeHtml(e.id)+'">Save review</button> <button class="secondary mini-btn" type="button" data-learn-action="archive" data-id="'+escapeHtml(e.id)+'">Archive</button></article>').join("")||'<p class="muted">No saved experiments.</p>');
+ }catch(error){host.textContent=error.message||"Learning history unavailable.";}
+}
+$("refreshLearningHistory")?.addEventListener("click",refreshLearningHistory);
+$("saveLearningSnapshot")?.addEventListener("click",async()=>{
+ const b=$("saveLearningSnapshot"),notice=$("performanceLearningNotice"),range=$("youtubeAnalyticsRange")?.value||"28d";b.disabled=true;
+ try{
+  const d=await api("/api/publishing/youtube/learning-snapshot?range="+encodeURIComponent(range),{method:"POST",body:"{}"});
+  if(range===($("youtubeAnalyticsRange")?.value||"28d"))renderPerformanceLearning(d.performance_learning);
+  notice.textContent=d.learning_snapshot?(d.learning_snapshot.created?"Watch report saved.":"Reporting window already saved."):"No eligible report saved, or history limit reached.";
+  await refreshLearningHistory();
+ }catch(error){notice.textContent=error.message;}finally{b.disabled=false;}
+});
+$("learningHistory")?.addEventListener("click",async event=>{
+ const b=event.target.closest("[data-learn-action]");if(!b)return;
+ const action=b.dataset.learnAction,id=b.dataset.id,notice=$("performanceLearningNotice");b.disabled=true;
+ try{
+  if(action==="save")await api("/api/content/learning/experiments",{method:"POST",body:JSON.stringify({snapshot_id:id,proposal_index:Number(b.dataset.index)})});
+  else{
+   const note=[...$("learningHistory").querySelectorAll("[data-learn-note]")].find(e=>e.dataset.learnNote===id)?.value||"";
+   await api("/api/content/learning/experiments/"+encodeURIComponent(id),{method:"PATCH",body:JSON.stringify({action,note})});
+  }
+  notice.textContent="Experiment updated. No production changes applied.";await refreshLearningHistory();
+ }catch(error){notice.textContent=error.message;}finally{b.disabled=false;}
 });
 async function refreshYouTubeAnalytics(){
  const button=$("refreshYoutubeAnalytics"),notice=$("youtubeAnalyticsNotice"),range=$("youtubeAnalyticsRange")?.value||"28d";
