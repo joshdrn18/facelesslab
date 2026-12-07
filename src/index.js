@@ -542,6 +542,65 @@ function buildContentIntelligence(videos,daily,periodEnd){
  return {version:CONTENT_INTELLIGENCE_VERSION,source:"own_channel_top_video_cohort",cohort_size:rows.length,median_views:baseline,momentum,ideas,limitations:"Relative heuristic among returned top videos, not a viral probability or external trend. Reporting delays, video age and missing retention metrics may affect ranking."};
 }
 
+const RESEARCH_DAILY_CAP=5;
+function researchQuotaDate(now=new Date()){
+ return new Intl.DateTimeFormat("en-CA",{timeZone:"America/Los_Angeles",year:"numeric",month:"2-digit",day:"2-digit"}).format(now);
+}
+function researchInput(body){
+ const query=String(body?.query||"").replace(/\s+/g," ").trim();
+ const days=Number(body?.days??14);
+ if(query.length<3||query.length>120||![7,14,30].includes(days))return null;
+ return {query,days};
+}
+function publicResearchRows(items,now=Date.now()){
+ const seen=new Set(),rows=[];
+ for(const v of Array.isArray(items)?items:[]){
+  const id=String(v?.id||""),snippet=v?.snippet||{},stats=v?.statistics||{};
+  if(!/^[A-Za-z0-9_-]{11}$/.test(id)||seen.has(id)||!snippet.title||!snippet.publishedAt)continue;
+  const published=Date.parse(snippet.publishedAt);
+  if(!Number.isFinite(published)||published>now)continue;
+  const m=String(v?.contentDetails?.duration||"").match(/^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/);
+  const duration=m?Number(m[1]||0)*3600+Number(m[2]||0)*60+Number(m[3]||0):null;
+  if(!duration||duration>180)continue;
+  const metric=x=>x!==null&&x!==undefined&&/^\d+$/.test(String(x))&&Number.isSafeInteger(Number(x))?Number(x):null;
+  rows.push({video_id:id,url:"https://www.youtube.com/watch?v="+id,title:String(snippet.title).slice(0,160),channel_id:String(snippet.channelId||""),channel_title:String(snippet.channelTitle||"").slice(0,120),published_at:snippet.publishedAt,duration_seconds:duration,views:metric(stats.viewCount),likes:metric(stats.likeCount),comments:metric(stats.commentCount)});
+  seen.add(id);
+ }
+ return rows.slice(0,15);
+}
+async function reserveResearchRun(env,now=new Date()){
+ const date=researchQuotaDate(now);
+ await env.DB.prepare("INSERT OR IGNORE INTO youtube_research_budget (quota_date) VALUES (?)").bind(date).run();
+ const claim=await env.DB.prepare("UPDATE youtube_research_budget SET research_runs=research_runs+1,updated_at=unixepoch() WHERE quota_date=? AND research_runs<?").bind(date,RESEARCH_DAILY_CAP).run();
+ if(Number(claim.meta?.changes||0)!==1){const e=new Error("Daily research limit reached.");e.code="RESEARCH_BUDGET_STOP";throw e;}
+ return date;
+}
+async function runPublicResearch(env,input,fetcher=fetch,now=new Date()){
+ // Explicit opt-in and dedicated read-only API key; never reuse upload credentials.
+ if(env.YOUTUBE_RESEARCH_ENABLED!=="true"||!env.YOUTUBE_RESEARCH_API_KEY){const e=new Error("Public research is disabled or not configured.");e.code="RESEARCH_DISABLED";throw e;}
+ const query=researchInput(input);
+ if(!query)throw new Error("Invalid research query.");
+ const quotaDate=await reserveResearchRun(env,now);
+ const request=async(method,params)=>{
+  const url=new URL("https://www.googleapis.com/youtube/v3/"+method);
+  for(const [k,v] of Object.entries(params))url.searchParams.set(k,v);
+  url.searchParams.set("key",env.YOUTUBE_RESEARCH_API_KEY);
+  // Never expose upstream URL, response bodies or credential details in errors.
+  let response;
+  try{response=await fetcher(url,{method:"GET",redirect:"error",signal:AbortSignal.timeout(15000)});}catch{throw new Error("YouTube public research request failed.");}
+  if(!response.ok)throw new Error("YouTube public research unavailable (HTTP "+response.status+").");
+  const data=await response.json();
+  if(!Array.isArray(data.items))throw new Error("Invalid YouTube public research response.");
+  return data.items;
+ };
+ const since=new Date(now.getTime()-query.days*86400000).toISOString();
+ const search=await request("search",{part:"snippet",type:"video",q:query.query,publishedAfter:since,order:"viewCount",videoDuration:"short",maxResults:"15",safeSearch:"moderate"});
+ const ids=[...new Set(search.map(v=>String(v?.id?.videoId||"")).filter(id=>/^[A-Za-z0-9_-]{11}$/.test(id)))].slice(0,15);
+ const details=ids.length?await request("videos",{part:"snippet,statistics,contentDetails",id:ids.join(",")}):[];
+ const videos=publicResearchRows(details.filter(v=>ids.includes(v.id)),now.getTime()).filter(v=>Date.parse(v.published_at)>=Date.parse(since));
+ return {source:"youtube_data_api_public_search",query:query.query,days:query.days,checked_at:now.toISOString(),quota_date:quotaDate,daily_research_cap:RESEARCH_DAILY_CAP,videos,limitations:"Search sample ordered by YouTube viewCount, not a comprehensive trend ranking. Duration <=180 seconds does not establish Shorts classification. Public lifetime counts do not reveal private retention, watch time or actual virality."};
+}
+
 async function generateScriptWithProviders(env, project, continuation = null) {
   const targetSeconds = Number(project.duration_seconds) || 45;
   const targetWords = Math.round(targetSeconds * 2.25);
@@ -1322,6 +1381,13 @@ async function handle(request, env) {
             records, errors: billable.errors
           }
         });
+      }
+
+      if(path==="/api/admin/content-research"&&method==="POST"){
+        const input=researchInput(await request.json().catch(()=>null));
+        if(!input)return json({ok:false,error:"Use a 3–120 character query and a 7, 14 or 30 day window."},400);
+        try{return json({ok:true,...await runPublicResearch(env,input)});}
+        catch(error){return json({ok:false,error:String(error?.message||"Research failed.").slice(0,180)},error?.code==="RESEARCH_DISABLED"?503:error?.code==="RESEARCH_BUDGET_STOP"?429:502);}
       }
 
       if (path === "/api/admin/ai-providers" && method === "GET") {
@@ -2665,7 +2731,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, imageMime, imageFingerprint, buildContentIntelligence };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, reserveResearchRun, runPublicResearch, researchQuotaDate };
 
 export default {
   async queue(batch, env) {
