@@ -1,35 +1,71 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 const source=readFileSync(new URL("../src/index.js",import.meta.url),"utf8");
 const start=source.indexOf("const TEXT_PROVIDER_ALLOWED_ORIGIN");
 const end=source.indexOf("async function callAiProvider",start);
 assert.ok(start>=0&&end>start);
-const make=call=>new Function("callAiProvider",source.slice(start,end)+"\nreturn {getTextProviderRegistry,providerSnapshot,runTextProvider};")(call);
+const make=call=>new Function("callAiProvider",source.slice(start,end)+"\nreturn {getTextProviderRegistry,providerSnapshot,runTextProvider,reserveTextRequest,writeProviderHealth};")(call);
 const base={AI_API_KEY:"dummy",AI_BASE_URL:"https://api.groq.com/openai/v1",AI_MODEL:"openai/gpt-oss-20b"};
-const fallback={AI_FALLBACK_API_KEY:"dummy",AI_FALLBACK_BASE_URL:base.AI_BASE_URL,AI_FALLBACK_MODEL:"test-model"};
-test("explicit endpoint policy blocks implicit or foreign endpoints",()=>{
+const fallback={AI_FALLBACK_API_KEY:"dummy",AI_FALLBACK_BASE_URL:base.AI_BASE_URL,AI_FALLBACK_MODEL:base.AI_MODEL};
+function dbEnv(){
+ const sql=new DatabaseSync(":memory:");
+ sql.exec(readFileSync(new URL("../migrations/0010_text_provider_safety.sql",import.meta.url),"utf8"));
+ return {...base,DB:{prepare(query){let args=[];const stmt=sql.prepare(query);const wrapper={
+ bind(...values){args=values;return wrapper;},
+ async first(){return stmt.get(...args)||null;},
+ async run(){return {meta:{changes:Number(stmt.run(...args).changes)}};}
+ };return wrapper;}},close:()=>sql.close()};
+}
+test("explicit endpoint and model policy",()=>{
  const {getTextProviderRegistry:r}=make(async()=>{});
  assert.equal(r(base)[0].state,"eligible");
  assert.equal(r({...base,AI_BASE_URL:undefined})[0].state,"not_configured");
  for(const endpoint of ["https://api.openai.com/v1","https://api.groq.com.example.org/openai/v1","http://api.groq.com/openai/v1","https://api.groq.com/openai/v1?x=1","https://user:pass@api.groq.com/openai/v1"]){
   assert.equal(r({...base,AI_BASE_URL:endpoint})[0].state,"blocked_endpoint");
  }
+ assert.equal(r({...base,AI_MODEL:"unknown"})[0].state,"blocked_model");
  assert.equal(r({...base,...fallback})[1].state,"disabled");
  assert.equal(r({...base,...fallback,AI_FALLBACK_ENABLED:"true"})[1].state,"eligible");
 });
-test("success recorded and health response never contains credentials",async()=>{
- const x=make(async()=>({ok:true}));
- await x.runTextProvider(base,x.getTextProviderRegistry(base)[0],"test");
- assert.equal(x.providerSnapshot(base)[0].health,"healthy");
- assert.ok(!JSON.stringify(x.providerSnapshot(base)).includes("dummy"));
+test("health persists across independent engine instances, credentials omitted",async()=>{
+ const env=dbEnv();
+ try {
+  const x=make(async()=>({ok:true}));
+  await x.runTextProvider(env,x.getTextProviderRegistry(env)[0],"test");
+  const y=make(async()=>{throw Error("No live request permitted");});
+  const snapshot=await y.providerSnapshot(env);
+  assert.equal(snapshot[0].health,"healthy");
+  assert.ok(!JSON.stringify(snapshot).includes("dummy"));
+ }finally{env.close();}
 });
-test("rate limit is sanitized and cooldown prevents repeat call",async()=>{
+test("rate limit is sanitized and persistent cooldown blocks repeat call",async()=>{
+ const env=dbEnv();
  let calls=0;
- const x=make(async()=>{calls++;const e=Error("sensitive provider response");e.status=429;throw e;});
- const p=x.getTextProviderRegistry(base)[0];
- await assert.rejects(x.runTextProvider(base,p,"test"),e=>e.status===429&&!e.message.includes("sensitive"));
- await assert.rejects(x.runTextProvider(base,p,"test"),{code:"TEXT_PROVIDER_COOLDOWN",status:429});
- assert.equal(calls,1);
- assert.equal(x.providerSnapshot(base)[0].health,"cooldown");
+ try{
+  const fail=async()=>{calls++;const e=Error("sensitive provider response");e.status=429;throw e;};
+  const x=make(fail),y=make(fail),p=x.getTextProviderRegistry(env)[0];
+  await assert.rejects(x.runTextProvider(env,p,"test"),e=>e.status===429&&!e.message.includes("sensitive"));
+  await assert.rejects(y.runTextProvider(env,p,"test"),{code:"TEXT_PROVIDER_COOLDOWN",status:429});
+  assert.equal(calls,1);
+  assert.equal((await y.providerSnapshot(env))[0].health,"cooldown");
+  await y.writeProviderHealth(env,"primary:"+base.AI_MODEL,"healthy",Date.now()+10,0,200);
+  assert.equal((await y.providerSnapshot(env))[0].health,"cooldown");
+ }finally{env.close();}
+});
+test("real SQL reservation enforces request cap",async()=>{
+ const env=dbEnv();try{
+  const x=make(async()=>{});
+  const results=await Promise.allSettled(Array.from({length:35},()=>x.reserveTextRequest(env,1000)));
+  assert.equal(results.filter(r=>r.status==="fulfilled").length,30);
+  assert.equal(results.filter(r=>r.status==="rejected"&&r.reason.code==="TEXT_DAILY_BUDGET_STOP").length,5);
+ }finally{env.close();}
+});
+test("real SQL reservation enforces completion token cap independently",async()=>{
+ const env=dbEnv();try{
+  const x=make(async()=>{});
+  for(let i=0;i<15;i++)await x.reserveTextRequest(env,6000);
+  await assert.rejects(x.reserveTextRequest(env,1),{code:"TEXT_DAILY_BUDGET_STOP"});
+ }finally{env.close();}
 });
