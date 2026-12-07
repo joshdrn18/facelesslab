@@ -30,6 +30,16 @@ async function api(path,method='GET',body){
  return data;
 }
 const episode=t=>Number(String(t||'').match(/\bPart\s+(\d+)\b/i)?.[1]||0);
+function inspectSavedAssets(script,voice,visuals,subtitles){
+ const scenes=Array.isArray(script?.scenes)?script.scenes:[];
+ const sceneIds=scenes.map(scene=>Number(scene.scene));
+ const readyIds=new Set((Array.isArray(visuals?.visuals)?visuals.visuals:[]).filter(v=>v?.generation_id&&Number(v.bytes)>0).map(v=>Number(v.scene_number)));
+ const missingScenes=sceneIds.filter(id=>!readyIds.has(id));
+ const scriptReady=Boolean(script&&scenes.length&&sceneIds.every(id=>Number.isInteger(id)&&id>0)&&new Set(sceneIds).size===sceneIds.length);
+ const voiceReady=Boolean(voice?.voice?.generation_id&&Number(voice.voice.bytes)>0);
+ const subtitleReady=Array.isArray(subtitles?.subtitles?.cues)&&subtitles.subtitles.cues.length>0;
+ return {scriptReady,voiceReady,sceneCount:scenes.length,missingScenes,subtitleReady,ready:scriptReady&&voiceReady&&missingScenes.length===0&&subtitleReady};
+}
 try{
  token=(await api('/api/auth/login','POST',{email,password})).token;
  if(!token)throw new Error('Login failed');
@@ -104,26 +114,33 @@ try{
  let scriptState=await api('/api/projects/'+id+'/script');
  if(reuseOnly&&!scriptState.script)throw new Error('Saved script missing; no inference allowed during pilot');
  if(!scriptState.script&&!['queued','processing'].includes(scriptState.status))await api('/api/projects/'+id+'/generate-script','POST',{});
+ if(reuseOnly){
+  const [voice,visuals,subtitles]=await Promise.all(['voice','visuals','subtitles'].map(stage=>api('/api/projects/'+id+'/'+stage)));
+  const checkpoint=inspectSavedAssets(scriptState.script,voice,visuals,subtitles);
+  console.log('Saved asset checkpoint: '+JSON.stringify(checkpoint));
+  if(!checkpoint.ready)throw new Error('Saved asset checkpoint incomplete; no generation or render started. Inspect missing stages in the checkpoint.');
+ }
  browser=await chromium.launch({headless:true,args:['--disable-dev-shm-usage','--autoplay-policy=no-user-gesture-required']});
  const context=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:'block'});
  await context.addInitScript(session=>{if(location.origin==='https://facelesslab.pages.dev')localStorage.setItem('facelesslab_token',session)},token);
  const page=await context.newPage();
- await page.route(BASE+'/**',route=>{const req=route.request();return req.method()==='POST'&&(reuseOnly||req.url()===BASE+'/api/video-backups')?route.abort():route.continue();});
+ await page.route(BASE+'/**',route=>{const req=route.request();const mutating=!['GET','HEAD','OPTIONS'].includes(req.method());return (reuseOnly&&mutating)||(req.method()==='POST'&&req.url()===BASE+'/api/video-backups')?route.abort():route.continue();});
  await page.goto(SITE,{waitUntil:'domcontentloaded',timeout:60000});
  await page.waitForFunction(()=>typeof refreshProjects==='function'&&!!document.getElementById('appScreen')&&!document.getElementById('appScreen').classList.contains('hidden'),{},{timeout:90000});
- await page.evaluate(async id=>{
+ await page.evaluate(async ({id,reuseOnly})=>{
   await waitForScheduledScript(id); await refreshProjects(); await loadSavedScript(id);
   const voice=await api('/api/projects/'+id+'/voice');
+  if(!voice.voice&&reuseOnly)throw new Error('Saved voice unavailable; no inference allowed during pilot');
   if(!voice.voice&&!['queued','processing'].includes(voice.status))await api('/api/projects/'+id+'/generate-voice',{method:'POST',body:'{}'});
   await waitForScheduledVoice(id);await loadSavedVoice(id);
   const visual=await api('/api/projects/'+id+'/visuals');
   for(const v of visual.visuals||[])await showSceneVisual(id,v.scene_number,v);
   const button=$('visual-all-btn-'+id);if(!button)throw new Error('Visual editor unavailable');
-  await generateAllSceneVisuals(id,button);
+  if(!reuseOnly)await generateAllSceneVisuals(id,button);
   const sub=await api('/api/projects/'+id+'/subtitles');
-  if(!sub.subtitles?.cues?.length)await requestProjectSubtitles(id);
+  if(!sub.subtitles?.cues?.length){if(reuseOnly)throw new Error('Saved captions unavailable; no inference allowed during pilot');await requestProjectSubtitles(id);}
   else renderSubtitleResult(id,sub.subtitles);
- },id);
+ },{id,reuseOnly});
  console.log('Assets ready');
  await page.evaluate(async id=>{
   const q=$('editor-quality-'+id);if(q)q.value='720';
