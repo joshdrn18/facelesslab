@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-export const RENDER_PROFILE = 'native-cinematic-v3';
+export const RENDER_PROFILE = 'native-cinematic-v4';
 // Resolve a bounded camera vocabulary from the storyboard, never raw filter text.
 export function sceneDirection(scene,index){
  const hint=String(scene?.camera_direction||'').toLowerCase().trim();
@@ -62,8 +62,8 @@ function assTime(seconds){
 }
 export function buildCaptionAss(cues,duration,width,height){
   if(!Array.isArray(cues)||!cues.length||cues.length>500)throw Error('Invalid caption cues');
-  const font=Math.round(width*.053),margin=Math.round(height*.16);
-  const header='[Script Info]\nScriptType: v4.00+\nPlayResX: '+width+'\nPlayResY: '+height+'\nWrapStyle: 0\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,DejaVu Sans,'+font+',&H00FFFFFF,&H0000D7FF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,2,'+Math.round(width*.09)+','+Math.round(width*.09)+','+margin+',1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n';
+  const font=Math.round(width*.053),margin=Math.round(height*.20);
+  const header='[Script Info]\nScriptType: v4.00+\nPlayResX: '+width+'\nPlayResY: '+height+'\nWrapStyle: 0\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,DejaVu Sans,'+font+',&H00FFFFFF,&H0000D7FF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,2,'+Math.round(width*.10)+','+Math.round(width*.16)+','+margin+',1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n';
   const rows=cues.map(c=>{
     const start=Math.max(0,Number(c.start)),end=Math.min(duration,Number(c.end));
     if(!Number.isFinite(start)||!Number.isFinite(end)||end-start<.04)return null;
