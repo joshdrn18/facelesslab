@@ -689,6 +689,7 @@ async function processPublishQueueMessage(message,env) {
  // a queued job may make a provider upload request.
  const claim=await env.DB.prepare("UPDATE publish_jobs SET status='uploading',error_message=NULL,updated_at=unixepoch() WHERE id=? AND status='queued' AND provider_post_id IS NULL").bind(id).run();
  if(Number(claim.meta?.changes||0)!==1)return;
+ let providerSubmissionStarted=false,confirmedProviderId=null;
  try{
   const connection=await env.DB.prepare("SELECT * FROM social_connections WHERE id=? AND user_id=? AND status='active'").bind(job.connection_id,job.user_id).first();
   if(!connection)throw new Error("Connected social account not found.");
@@ -722,6 +723,7 @@ async function processPublishQueueMessage(message,env) {
    }
    if(tags.length)snippet.tags=tags;
    const metadata={snippet,status:{privacyStatus:["public","unlisted","private"].includes(job.privacy)?job.privacy:"private"}};
+   providerSubmissionStarted=true;
    const init=await fetch("https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",{method:"POST",headers:{authorization:"Bearer "+access,"content-type":"application/json; charset=UTF-8","x-upload-content-type":"video/mp4","x-upload-content-length":String(size)},body:JSON.stringify(metadata)});
    if(!init.ok)throw new Error("YouTube upload setup failed: "+(await init.text()).slice(0,500));
    const location=init.headers.get("location");if(!location)throw new Error("YouTube did not return an upload URL.");
@@ -737,6 +739,7 @@ async function processPublishQueueMessage(message,env) {
    }
    const result=await uploaded.json().catch(()=>({}));
    if(!uploaded.ok||!result.id)throw new Error("YouTube upload failed (HTTP "+uploaded.status+"): "+JSON.stringify(result.error||result).slice(0,500));
+   confirmedProviderId=String(result.id);
    const videoUrl="https://www.youtube.com/shorts/"+result.id;
    await env.DB.prepare("UPDATE publish_jobs SET status='processing',provider_post_id=?,provider_url=?,error_message=NULL,updated_at=unixepoch() WHERE id=?").bind(result.id,videoUrl,id).run();
    // The provider already accepted the video. A failed status-check enqueue
@@ -749,15 +752,40 @@ async function processPublishQueueMessage(message,env) {
    const creator=await info.json().catch(()=>({})),privacy=job.privacy==="public"?"PUBLIC_TO_EVERYONE":"SELF_ONLY";
    if(!info.ok||creator.error?.code!=="ok"||!(creator.data?.privacy_level_options||[]).includes(privacy))throw new Error("TikTok does not allow the selected privacy setting.");
    const chunkSize=Math.min(64*1024*1024,Math.max(5*1024*1024,size)),chunks=Math.ceil(size/chunkSize);
+   providerSubmissionStarted=true;
    const init=await fetch("https://open.tiktokapis.com/v2/post/publish/video/init/",{method:"POST",headers:{authorization:"Bearer "+access,"content-type":"application/json"},body:JSON.stringify({post_info:{title:(job.title+" "+(job.hashtags||"")).slice(0,2200),privacy_level:privacy,is_aigc:true},source_info:{source:"FILE_UPLOAD",video_size:size,chunk_size:chunkSize,total_chunk_count:chunks}})});
    const started=await init.json().catch(()=>({}));if(!init.ok||started.error?.code!=="ok"||!started.data?.upload_url)throw new Error("TikTok upload setup failed: "+(started.error?.message||"unknown error"));
    const bytes=await object.arrayBuffer();
    for(let i=0;i<chunks;i++){const start=i*chunkSize,end=Math.min(size,start+chunkSize),part=bytes.slice(start,end);const sent=await fetch(started.data.upload_url,{method:"PUT",headers:{"content-type":"video/mp4","content-length":String(part.byteLength),"content-range":"bytes "+start+"-"+(end-1)+"/"+size},body:part});if(!sent.ok)throw new Error("TikTok upload failed on chunk "+(i+1)+".");}
-   await env.DB.prepare("UPDATE publish_jobs SET status='processing',provider_post_id=?,updated_at=unixepoch() WHERE id=?").bind(started.data.publish_id,id).run();
+   confirmedProviderId=String(started.data.publish_id||'')||null;
+   if(!confirmedProviderId)throw new Error('TikTok returned no publish ID after upload.');
+   await env.DB.prepare("UPDATE publish_jobs SET status='processing',provider_post_id=?,updated_at=unixepoch() WHERE id=?").bind(confirmedProviderId,id).run();
    const check=await fetch("https://open.tiktokapis.com/v2/post/publish/status/fetch/",{method:"POST",headers:{authorization:"Bearer "+access,"content-type":"application/json"},body:JSON.stringify({publish_id:started.data.publish_id})});
    const status=await check.json().catch(()=>({}));if(status.data?.status==="PUBLISH_COMPLETE"){await env.DB.prepare("UPDATE publish_jobs SET status='published',provider_url=?,updated_at=unixepoch() WHERE id=?").bind(status.data?.share_url||null,id).run();await updateProductionScheduleForPublishJob(env,id,"published");}else if(status.data?.status==="FAILED")throw new Error(status.data.fail_reason||"TikTok rejected the video.");else await env.JOBS.send({type:"check_tiktok_status",job_id:id,attempt:1},{delaySeconds:30});
   }
- }catch(error){const detail=String(error?.message||error).slice(0,700);await env.DB.prepare("UPDATE publish_jobs SET status='failed',error_message=?,updated_at=unixepoch() WHERE id=?").bind(detail,id).run();await updateProductionScheduleForPublishJob(env,id,"failed",detail);throw error;}
+ }catch(error){
+  if(providerSubmissionStarted){
+   // The provider may have accepted bytes even if the response or D1 update
+   // was lost. Never retry the upload automatically after this boundary.
+   const detail=confirmedProviderId
+    ?"Upload accepted; status reconciliation required. Do not upload again."
+    :"Upload outcome uncertain. Check the connected platform before retrying; automatic resubmission is blocked.";
+   if(confirmedProviderId){
+    const url=job.platform==="youtube"?"https://www.youtube.com/shorts/"+confirmedProviderId:null;
+    await env.DB.prepare("UPDATE publish_jobs SET status='processing',provider_post_id=?,provider_url=COALESCE(provider_url,?),error_message=?,updated_at=unixepoch() WHERE id=? AND status IN ('uploading','processing')").bind(confirmedProviderId,url,detail,id).run();
+    try{await env.JOBS.send({type:job.platform==="youtube"?"check_youtube_status":"check_tiktok_status",job_id:id,attempt:1},{delaySeconds:60});}
+    catch{console.error(JSON.stringify({event:"publish_reconciliation_enqueue_failed",job_id:id}));}
+   }else{
+    await env.DB.prepare("UPDATE publish_jobs SET error_message=?,updated_at=unixepoch() WHERE id=? AND status='uploading'").bind(detail,id).run();
+   }
+   console.error(JSON.stringify({event:"publish_reconciliation_required",job_id:id,platform:job.platform,provider_id_known:Boolean(confirmedProviderId)}));
+   return;
+  }
+  const detail=String(error?.message||error).slice(0,700);
+  await env.DB.prepare("UPDATE publish_jobs SET status='failed',error_message=?,updated_at=unixepoch() WHERE id=? AND status='uploading'").bind(detail,id).run();
+  await updateProductionScheduleForPublishJob(env,id,"failed",detail);
+  throw error;
+ }
 }
 
 
@@ -1657,12 +1685,14 @@ async function handle(request, env) {
     }
     const publishNowMatch=path.match(new RegExp("^/api/publishing/jobs/([a-f0-9-]+)/publish$","i"));
     if(publishNowMatch&&method==="POST"){
-      const id=publishNowMatch[1],job=await env.DB.prepare("SELECT id,status FROM publish_jobs WHERE id=? AND user_id=?").bind(id,user.id).first();
+      const id=publishNowMatch[1],job=await env.DB.prepare("SELECT id,status,provider_post_id FROM publish_jobs WHERE id=? AND user_id=?").bind(id,user.id).first();
       if(!job)return json({ok:false,error:"Publishing draft not found."},404);
+      if(job.provider_post_id)return json({ok:false,error:"This post already has a provider ID. Inspect its status before creating any new upload."},409);
       if(!["draft","failed"].includes(job.status))return json({ok:false,error:"This post is already in the publishing workflow."},409);
       if(!env.JOBS||typeof env.JOBS.send!=="function")return json({ok:false,error:"Publishing queue is unavailable."},503);
-      await env.DB.prepare("UPDATE publish_jobs SET status='queued',error_message=NULL,updated_at=unixepoch() WHERE id=?").bind(id).run();
-      try{await env.JOBS.send({type:"publish_video",job_id:id});}catch(error){await env.DB.prepare("UPDATE publish_jobs SET status='failed',error_message=?,updated_at=unixepoch() WHERE id=?").bind(String(error?.message||error).slice(0,500),id).run();throw error;}
+      const claim=await env.DB.prepare("UPDATE publish_jobs SET status='queued',error_message=NULL,updated_at=unixepoch() WHERE id=? AND user_id=? AND status IN ('draft','failed') AND provider_post_id IS NULL").bind(id,user.id).run();
+      if(Number(claim.meta?.changes||0)!==1)return json({ok:false,error:"Post status changed; refresh before retrying."},409);
+      try{await env.JOBS.send({type:"publish_video",job_id:id});}catch(error){await env.DB.prepare("UPDATE publish_jobs SET status='failed',error_message=?,updated_at=unixepoch() WHERE id=? AND status='queued' AND provider_post_id IS NULL").bind(String(error?.message||error).slice(0,500),id).run();throw error;}
       return json({ok:true,status:"queued"},202);
     }
     const publishJobMatch=path.match(new RegExp("^/api/publishing/jobs/([a-f0-9-]+)$","i"));
@@ -2428,6 +2458,12 @@ async function runScheduledMaintenance(env, scheduledTime) {
     "UPDATE generations SET status='failed', error_message=COALESCE(error_message, 'Job timed out before completion. Please retry this step.'), updated_at=? WHERE status='processing' AND updated_at < ?"
   ).bind(now, staleBefore).run();
 
+  // Surface abandoned upload claims, but never make an unverified provider
+  // submission eligible for re-upload. No provider API calls are needed here.
+  const uncertainUploads=await env.DB.prepare(
+    "UPDATE publish_jobs SET error_message='Upload status uncertain after worker timeout. Verify on the connected platform; do not resubmit.', updated_at=? WHERE status='uploading' AND provider_post_id IS NULL AND updated_at<? AND error_message IS NULL"
+  ).bind(now,staleBefore).run();
+
   // Dispatch scheduled publishing jobs once their timestamp is due.
   const dueJobs = await env.DB.prepare(
     "SELECT id FROM publish_jobs WHERE status='queued' AND scheduled_at IS NOT NULL AND scheduled_at<=? ORDER BY scheduled_at ASC LIMIT 10"
@@ -2456,6 +2492,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
     event: "scheduled_maintenance_completed",
     scheduled_at: new Date(scheduledTime || now * 1000).toISOString(),
     stale_jobs_recovered: Number(staleJobs.meta?.changes || 0),
+    uncertain_uploads_flagged: Number(uncertainUploads.meta?.changes || 0),
     expired_sessions_removed: Number(expiredSessions.meta?.changes || 0),
     scheduled_publish_jobs_dispatched: dispatchedSchedules,
   }));
