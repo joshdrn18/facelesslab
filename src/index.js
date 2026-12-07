@@ -971,7 +971,11 @@ async function processPublishQueueMessage(message,env) {
  const job=await env.DB.prepare("SELECT * FROM publish_jobs WHERE id=? AND status='queued'").bind(id).first();if(!job)return;
  // Queue delivery is at-least-once. Only the worker that atomically claims
  // a queued job may make a provider upload request.
- const claim=await env.DB.prepare("UPDATE publish_jobs SET status='uploading',error_message=NULL,updated_at=unixepoch() WHERE id=? AND status='queued' AND provider_post_id IS NULL").bind(id).run();
+ if(env.PUBLISHING_PAUSED==="true"){
+  await env.DB.prepare("UPDATE publish_jobs SET status='draft',scheduled_at=NULL,error_message='Publishing paused before submission. Review and explicitly queue again.',updated_at=unixepoch() WHERE id=? AND status='queued' AND provider_post_id IS NULL").bind(id).run();
+  return;
+ }
+ const claim=await env.DB.prepare("UPDATE publish_jobs SET status='uploading',error_message=NULL,updated_at=unixepoch() WHERE id=? AND status='queued' AND provider_post_id IS NULL AND (scheduled_at IS NULL OR scheduled_at<=unixepoch())").bind(id).run();
  if(Number(claim.meta?.changes||0)!==1)return;
  let providerSubmissionStarted=false,confirmedProviderId=null;
  try{
@@ -1011,16 +1015,17 @@ async function processPublishQueueMessage(message,env) {
    const init=await fetch("https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",{method:"POST",headers:{authorization:"Bearer "+access,"content-type":"application/json; charset=UTF-8","x-upload-content-type":"video/mp4","x-upload-content-length":String(size)},body:JSON.stringify(metadata)});
    if(!init.ok)throw new Error("YouTube upload setup failed: "+(await init.text()).slice(0,500));
    const location=init.headers.get("location");if(!location)throw new Error("YouTube did not return an upload URL.");
-   const fixedBody=new FixedLengthStream(size);
-   const streamPump=object.body.pipeTo(fixedBody.writable);
+   const fixedBody=new FixedLengthStream(size),abort=new AbortController();
+   const timeout=setTimeout(()=>abort.abort(),180000);
+   const streamPump=object.body.pipeTo(fixedBody.writable,{signal:abort.signal});
    let uploaded;
    try{
-    uploaded=await fetch(location,{method:"PUT",headers:{"content-type":"video/mp4"},body:fixedBody.readable});
-    await streamPump;
+    [uploaded]=await Promise.all([fetch(location,{method:"PUT",headers:{"content-type":"video/mp4"},body:fixedBody.readable,signal:abort.signal}),streamPump]);
    }catch(uploadError){
-    await streamPump.catch(()=>{});
+    abort.abort();
+    // Do not await a potentially blocked stream after a failed fetch.
     throw uploadError;
-   }
+   }finally{clearTimeout(timeout);}
    const result=await uploaded.json().catch(()=>({}));
    if(!uploaded.ok||!result.id)throw new Error("YouTube upload failed (HTTP "+uploaded.status+"): "+JSON.stringify(result.error||result).slice(0,500));
    confirmedProviderId=String(result.id);
@@ -1039,10 +1044,11 @@ async function processPublishQueueMessage(message,env) {
    providerSubmissionStarted=true;
    const init=await fetch("https://open.tiktokapis.com/v2/post/publish/video/init/",{method:"POST",headers:{authorization:"Bearer "+access,"content-type":"application/json"},body:JSON.stringify({post_info:{title:(job.title+" "+(job.hashtags||"")).slice(0,2200),privacy_level:privacy,is_aigc:true},source_info:{source:"FILE_UPLOAD",video_size:size,chunk_size:chunkSize,total_chunk_count:chunks}})});
    const started=await init.json().catch(()=>({}));if(!init.ok||started.error?.code!=="ok"||!started.data?.upload_url)throw new Error("TikTok upload setup failed: "+(started.error?.message||"unknown error"));
+   confirmedProviderId=String(started.data.publish_id||'')||null;
+   if(!confirmedProviderId)throw new Error('TikTok returned no publish ID at initialization.');
+   await env.DB.prepare("UPDATE publish_jobs SET provider_post_id=?,updated_at=unixepoch() WHERE id=? AND status='uploading'").bind(confirmedProviderId,id).run();
    const bytes=await object.arrayBuffer();
    for(let i=0;i<chunks;i++){const start=i*chunkSize,end=Math.min(size,start+chunkSize),part=bytes.slice(start,end);const sent=await fetch(started.data.upload_url,{method:"PUT",headers:{"content-type":"video/mp4","content-length":String(part.byteLength),"content-range":"bytes "+start+"-"+(end-1)+"/"+size},body:part});if(!sent.ok)throw new Error("TikTok upload failed on chunk "+(i+1)+".");}
-   confirmedProviderId=String(started.data.publish_id||'')||null;
-   if(!confirmedProviderId)throw new Error('TikTok returned no publish ID after upload.');
    await env.DB.prepare("UPDATE publish_jobs SET status='processing',provider_post_id=?,updated_at=unixepoch() WHERE id=?").bind(confirmedProviderId,id).run();
    const check=await fetch("https://open.tiktokapis.com/v2/post/publish/status/fetch/",{method:"POST",headers:{authorization:"Bearer "+access,"content-type":"application/json"},body:JSON.stringify({publish_id:started.data.publish_id})});
    const status=await check.json().catch(()=>({}));if(status.data?.status==="PUBLISH_COMPLETE"){await env.DB.prepare("UPDATE publish_jobs SET status='published',provider_url=?,updated_at=unixepoch() WHERE id=?").bind(status.data?.share_url||null,id).run();await updateProductionScheduleForPublishJob(env,id,"published");}else if(status.data?.status==="FAILED")throw new Error(status.data.fail_reason||"TikTok rejected the video.");else await env.JOBS.send({type:"check_tiktok_status",job_id:id,attempt:1},{delaySeconds:30});
@@ -1104,7 +1110,7 @@ async function processYouTubeStatusMessage(message,env) {
    .bind("YouTube status check (HTTP "+response.status+"): "+detail,id).run();
   return;
  }
- const video=data.items?.[0];
+ const video=data.items?.find(v=>String(v.id||'')===String(job.provider_post_id));
  if(!video){
   if(attempt<20){await env.JOBS.send({type:"check_youtube_status",job_id:id,attempt:attempt+1},{delaySeconds:30});return;}
   await env.DB.prepare("UPDATE publish_jobs SET error_message='Upload received by YouTube, but its processing record is not available yet. Open the video in YouTube Studio and refresh this status later.',updated_at=unixepoch() WHERE id=?").bind(id).run();
@@ -1113,6 +1119,11 @@ async function processYouTubeStatusMessage(message,env) {
  const uploadStatus=String(video.status?.uploadStatus||"").toLowerCase();
  const processingStatus=String(video.processingDetails?.processingStatus||"").toLowerCase();
  if(uploadStatus==="processed"||processingStatus==="succeeded"){
+  const expectedPrivacy=["public","unlisted","private"].includes(job.privacy)?job.privacy:"private";
+  if(video.status?.privacyStatus!==expectedPrivacy){
+   await env.DB.prepare("UPDATE publish_jobs SET error_message='YouTube processed the video but privacy does not match the requested setting. Review in YouTube Studio; do not re-upload.',updated_at=unixepoch() WHERE id=? AND status='processing'").bind(id).run();
+   return;
+  }
   await env.DB.prepare("UPDATE publish_jobs SET status='published',error_message=NULL,updated_at=unixepoch() WHERE id=?").bind(id).run();
   await updateProductionScheduleForPublishJob(env,id,"published");
   return;
@@ -1422,6 +1433,16 @@ async function handle(request, env) {
         });
       }
 
+      if(path==="/api/admin/publishing/recover-status"&&method==="POST"){
+        const queued=await recoverKnownPublishStatuses(env,Math.floor(Date.now()/1000));
+        return json({ok:true,queued,status_only:true});
+      }
+      if(path==="/api/admin/publishing/health"&&method==="GET"){
+        const rows=await env.DB.prepare("SELECT status,COUNT(*) AS count FROM publish_jobs GROUP BY status").all();
+        const uncertain=await env.DB.prepare("SELECT COUNT(*) AS count FROM publish_jobs WHERE status='uploading' AND (provider_post_id IS NULL OR provider_post_id='')").first();
+        const stalled=await env.DB.prepare("SELECT COUNT(*) AS count FROM publish_jobs WHERE status='queued' AND scheduled_at IS NULL AND updated_at<=unixepoch()-1800").first();
+        return json({ok:true,paused:env.PUBLISHING_PAUSED==="true",automatic_status_recovery:env.PUBLISH_STATUS_RECOVERY_ENABLED==="true",statuses:rows.results||[],unknown_uploads:Number(uncertain?.count||0),stalled_queue:Number(stalled?.count||0)});
+      }
       if(path==="/api/admin/content-research"&&method==="POST"){
         const input=researchInput(await request.json().catch(()=>null));
         if(!input)return json({ok:false,error:"Use a 3–120 character query and a 7, 14 or 30 day window."},400);
@@ -2755,6 +2776,24 @@ async function processScheduledDispatchMessage(message,env){
   }
 }
 
+async function recoverKnownPublishStatuses(env,now){
+ // Status-only reconciliation. Never enqueue an upload or retry unknown provider submissions.
+ const rows=await env.DB.prepare("SELECT id,platform FROM publish_jobs WHERE status IN ('processing','uploading') AND provider_post_id IS NOT NULL AND provider_post_id<>'' AND updated_at<=? ORDER BY updated_at ASC LIMIT 5").bind(now-30*60).all();
+ let queued=0;
+ for(const row of rows.results||[]){
+  if(!["youtube","tiktok"].includes(row.platform))continue;
+  const claim=await env.DB.prepare("UPDATE publish_jobs SET status='processing',updated_at=? WHERE id=? AND status IN ('processing','uploading') AND provider_post_id IS NOT NULL AND provider_post_id<>'' AND updated_at<=?").bind(now,row.id,now-30*60).run();
+  if(Number(claim.meta?.changes||0)!==1)continue;
+  try{
+   await env.JOBS.send({type:row.platform==="youtube"?"check_youtube_status":"check_tiktok_status",job_id:row.id,attempt:20});
+   queued++;
+  }catch{
+   await env.DB.prepare("UPDATE publish_jobs SET error_message='Status recovery dispatch failed; provider ID retained. Do not re-upload.',updated_at=? WHERE id=? AND status='processing'").bind(now,row.id).run();
+  }
+ }
+ return queued;
+}
+
 async function runScheduledMaintenance(env, scheduledTime) {
   const now = Math.floor(Date.now() / 1000);
   const staleBefore = now - 30 * 60;
@@ -2790,6 +2829,8 @@ async function runScheduledMaintenance(env, scheduledTime) {
     }
   }
 
+  const statusRecoveryQueued=env.PUBLISH_STATUS_RECOVERY_ENABLED==="true"?await recoverKnownPublishStatuses(env,now):0;
+
   // Remove expired session hashes; active sessions are unaffected.
   const expiredSessions = await env.DB.prepare(
     "DELETE FROM user_sessions WHERE expires_at <= ?"
@@ -2802,11 +2843,12 @@ async function runScheduledMaintenance(env, scheduledTime) {
     uncertain_uploads_flagged: Number(uncertainUploads.meta?.changes || 0),
     expired_sessions_removed: Number(expiredSessions.meta?.changes || 0),
     scheduled_publish_jobs_dispatched: dispatchedSchedules,
+    status_recovery_queued: statusRecoveryQueued,
   }));
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, calendarInput };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, calendarInput, recoverKnownPublishStatuses, processYouTubeStatusMessage };
 
 export default {
   async queue(batch, env) {
@@ -2827,7 +2869,7 @@ export default {
     const originAllowed = !origin || origin === appOrigin || previewOriginAllowed;
     const headers = {
       ...(origin && originAllowed ? { "access-control-allow-origin": origin } : {}),
-      "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
+      "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
       "access-control-allow-headers": "content-type, authorization, x-video-title, x-video-duration, x-video-quality",
       "access-control-max-age": "86400",
       "vary": "Origin",
