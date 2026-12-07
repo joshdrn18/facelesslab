@@ -3,7 +3,28 @@ import { mkdtemp, rm, writeFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-export const RENDER_PROFILE = 'native-cinematic-v1';
+export const RENDER_PROFILE = 'native-cinematic-v3';
+// Resolve a bounded camera vocabulary from the storyboard, never raw filter text.
+export function sceneDirection(scene,index){
+ const hint=String(scene?.camera_direction||'').toLowerCase().trim();
+ const text=String(scene?.visual_prompt||'').toLowerCase();
+ const allowed=['push','track-left','pull','track-right','hold'];
+ let shot=allowed.includes(hint)?hint:null;
+ if(!shot){
+  if(/\b(static camera|locked.off|still camera|hold shot)\b/.test(text))shot='hold';
+  else if(/\b(wide shot|establishing shot|panorama|aerial|bird.s.eye)\b/.test(text))shot='pull';
+  else if(/\b(close.up|macro|extreme close)\b/.test(text))shot='push';
+  else if(/\b(tracking|chase|running|sprint)\b/.test(text))shot=index%2?'track-left':'track-right';
+  else shot=['push','track-left','pull','track-right'][index%4];
+ }
+ const transition=String(scene?.transition||'').toLowerCase().trim();
+ return {shot,transition:/^(dip to black|fade to black|fade out|fade)$/i.test(transition)?'dip':'cut'};
+}
+export function transitionFrames(frames,fps){
+ if(!Number.isInteger(frames)||frames<1||![24,30].includes(fps))throw Error('Invalid transition timing');
+ return Math.max(0,Math.min(Math.round(fps*.16),Math.floor((frames-1)/4)));
+}
+export const AUDIO_MASTER_FILTER='loudnorm=I=-16:TP=-1.5:LRA=7,aresample=48000';
 export function allocateSceneFrames(weights, seconds, fps=30) {
   if(!Array.isArray(weights)||!weights.length||weights.length>20||weights.some(w=>!Number.isFinite(w)||w<=0))throw Error('Invalid scene weights');
   if(!Number.isFinite(seconds)||seconds<1||seconds>181||![24,30].includes(fps))throw Error('Invalid render duration or FPS');
@@ -19,15 +40,15 @@ export function allocateSceneFrames(weights, seconds, fps=30) {
   });
 }
 
-export function cameraFilter(width,height,fps,frames,index,mode='cinematic'){
+export function cameraFilter(width,height,fps,frames,index,mode='cinematic',direction=null){
   if(![480,720,1080].includes(width)||!Number.isInteger(height)||height%2||height<width||![24,30].includes(fps)||!Number.isSafeInteger(frames)||frames<1||!Number.isSafeInteger(index)||index<0)throw Error('Invalid camera settings');
-  if(mode==='off')return 'scale='+width+':'+height+':force_original_aspect_ratio=increase,crop='+width+':'+height+',setsar=1,fps='+fps;
+  if(mode==='off'||direction==='hold')return 'scale='+width+':'+height+':force_original_aspect_ratio=increase,crop='+width+':'+height+',setsar=1,fps='+fps;
   const strength={gentle:.055,cinematic:.10,dynamic:.15}[mode];
   if(!strength)throw Error('Unsupported motion mode');
   const p='min(1,max(0,on/'+Math.max(1,frames-1)+'))';
   const ease='('+p+'*'+p+'*(3-2*'+p+'))';
   const x='(iw-iw/zoom)',y='(ih-ih/zoom)';
-  const shot=index%4;
+  const shot=({push:0,'track-left':1,pull:2,'track-right':3})[direction]??index%4;
   const z=shot===0?'1.04+'+strength+'*'+ease:shot===2?(1.04+strength)+'-'+strength+'*'+ease:String(1.08+strength*.35);
   const cx=x+'*(0.5'+(shot===1?'-0.16*'+ease:shot===3?'+0.16*'+ease:'')+')';
   const cy=y+'*(0.5'+(shot===1?'+0.07*'+ease:shot===3?'-0.07*'+ease:'')+')';
@@ -49,7 +70,9 @@ export function buildCaptionAss(cues,duration,width,height){
     // Prevent ASS override or escape injection from arbitrary subtitle text.
     const text=String(c.text||'').replace(/[{}\\]/g,' ').replace(/\r?\n/g,' ').replace(/\s+/g,' ').trim().slice(0,220);
     if(!text)return null;
-    return 'Dialogue: 0,'+assTime(start)+','+assTime(end)+',Default,,0,0,0,,'+text;
+    const fade=Math.min(70,Math.floor((end-start)*1000/5));
+    const animation=fade>=15?'{\\fad('+fade+','+fade+')}':'';
+    return 'Dialogue: 0,'+assTime(start)+','+assTime(end)+',Default,,0,0,0,,'+animation+text;
   }).filter(Boolean);
   if(!rows.length)throw Error('No usable caption cues');
   return header+rows.join('\n')+'\n';
@@ -78,9 +101,15 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
       const image=images[i];
       if((await stat(image)).size<=0)throw Error('Empty scene image '+(i+1));
       const segment='scene-'+String(i).padStart(3,'0')+'.mp4';
-      const filter=cameraFilter(width,height,fps,frames[i],i,motion);
+      const direction=sceneDirection(scenes[i],i);
+      let filter=cameraFilter(width,height,fps,frames[i],i,motion,direction.shot);
+      const fade=transitionFrames(frames[i],fps);
+      // Short dips only when explicitly requested; cuts remain the default.
+      // Both halves fit inside allocated frames, preserving the audio timeline.
+      if(fade>0&&i>0&&sceneDirection(scenes[i-1],i-1).transition==='dip')filter+=',fade=t=in:s=0:n='+fade;
+      if(fade>0&&i<scenes.length-1&&direction.transition==='dip')filter+=',fade=t=out:s='+(frames[i]-fade-1)+':n='+fade;
       const args=['-threads','1'];
-      if(motion==='off')args.push('-loop','1','-framerate',String(fps));
+      if(motion==='off'||direction.shot==='hold')args.push('-loop','1','-framerate',String(fps));
       args.push('-i',image,'-vf',filter,'-filter_threads','1','-frames:v',String(frames[i]),'-an','-c:v','libx264','-threads','2','-preset','fast','-crf','19','-pix_fmt','yuv420p','-r',String(fps),segment);
       ffmpeg(args,work);
       list.push("file '"+segment+"'");
@@ -92,11 +121,11 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
       // Burn captions AFTER camera motion so subtitle positions stay stable.
       args.push('-vf','ass=captions.ass','-filter_threads','1','-c:v','libx264','-threads','2','-preset','fast','-crf','20');
     }else args.push('-c:v','copy');
-    args.push('-c:a','aac','-b:a','160k','-af','aresample=48000','-t',String(seconds),'-movflags','+faststart',output);
+    args.push('-c:a','aac','-b:a','160k','-af',AUDIO_MASTER_FILTER,'-t',String(seconds),'-movflags','+faststart',output);
     ffmpeg(args,work);
     const rendered=probe(output),v=rendered.streams?.find(s=>s.codec_type==='video'),a=rendered.streams?.find(s=>s.codec_type==='audio');
     if(!v||!a||v.width!==width||v.height!==height||v.codec_name!=='h264'||Math.abs(Number(rendered.format.duration)-seconds)>.15)throw Error('Native render validation failed');
     ffmpeg(['-xerror','-i',output,'-f','null','-'],work);
-    return {profile:RENDER_PROFILE,width,height,fps,frames:frames.reduce((a,b)=>a+b,0),duration:Number(rendered.format.duration),bytes:(await stat(output)).size};
+    return {profile:RENDER_PROFILE,width,height,fps,audio_mastering:{target_lufs:-16,true_peak_target_db:-1.5},frames:frames.reduce((a,b)=>a+b,0),duration:Number(rendered.format.duration),bytes:(await stat(output)).size};
   }finally{await rm(work,{recursive:true,force:true});}
 }
