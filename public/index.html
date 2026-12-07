@@ -2200,26 +2200,17 @@ function renderYouTubeAnalytics(data){
  }
  const topEl=$("youtubeAnalyticsTop"),videos=Array.isArray(data.top_videos)?data.top_videos:[];
  if(topEl)topEl.innerHTML=videos.length?videos.map(v=>{const views=Math.max(0,Number(v.views)||0),engagement=views?((Number(v.likes||0)+Number(v.comments||0)+Number(v.shares||0))/views*100):0;return '<div class="youtube-analytics-video"><div style="min-width:0"><b title="'+escapeHtml(v.title)+'">'+escapeHtml(v.title)+'</b><small>'+formatAnalyticsNumber(v.likes)+' likes · '+formatAnalyticsNumber(v.comments)+' comments · '+engagement.toFixed(2)+'% engagement</small></div><strong>'+formatAnalyticsNumber(views)+'</strong></div>';}).join(""):'<div class="muted">No video performance data for this period yet.</div>';
- buildYouTubeContentInsights(videos);
+ buildYouTubeContentInsights(data.content_intelligence);
  const updated=$("youtubeAnalyticsUpdated");if(updated)updated.textContent="Period: "+data.start_date+" – "+data.end_date+" · Updated "+(data.checked_at?new Date(data.checked_at).toLocaleString():"just now")+". YouTube reporting may be delayed.";
 }
-function buildYouTubeContentInsights(videos){
+function buildYouTubeContentInsights(report){
  const host=$("youtubeContentInsights");if(!host)return;
- const ranked=(Array.isArray(videos)?videos:[]).map(v=>{
-  const views=Math.max(0,Number(v.views)||0),likes=Math.max(0,Number(v.likes)||0),comments=Math.max(0,Number(v.comments)||0),shares=Math.max(0,Number(v.shares)||0),subs=Math.max(0,Number(v.subscribers_gained)||0);
-  return {...v,views,likes,comments,shares,subs,engagement:views?((likes+comments+shares)/views*100):0,subRate:views?(subs/views*1000):0};
- }).filter(v=>v.views>0).sort((a,b)=>b.views-a.views);
- if(!ranked.length){host.innerHTML='<div class="muted">Not enough video data yet. Once YouTube reports views, this area will suggest follow-up topics.</div>';return;}
- const top=ranked.slice(0,3);
- const ideaFor=(v,index)=>{
-  const title=String(v.title||"this topic").trim();
-  const angles=["The detail viewers may have missed","What happened before this story?","The surprising reason behind this moment"];
-  const angle=angles[index%angles.length];
-  return {title:angle+": "+title,source:title,views:v.views,engagement:v.engagement,subs:v.subs,
-   brief:"Create a short follow-up to the successful video titled '"+title+"'. Angle: "+angle+". Keep the same broad subject and pacing, but add genuinely new information or a different perspective. Open with a specific curiosity gap, build 3 clear beats, and end with a satisfying payoff. Do not copy the original video or invent facts. Use a concise, natural voice-over and matching vertical visuals."};
- };
- const ideas=top.map(ideaFor);
- host.innerHTML=ideas.map((idea,i)=>'<article style="padding:12px;border:1px solid var(--line-soft);border-radius:10px;background:rgba(10,15,25,.45);min-width:0"><div class="content-label">IDEA '+(i+1)+' · BASED ON TOP VIDEO</div><b style="display:block;font-size:12px;line-height:1.5;margin:7px 0;overflow-wrap:anywhere">'+escapeHtml(idea.title)+'</b><div class="muted" style="font-size:10px;line-height:1.6">Source: '+escapeHtml(idea.source)+'<br>'+formatAnalyticsNumber(idea.views)+' views · '+idea.engagement.toFixed(2)+'% engagement · '+formatAnalyticsNumber(idea.subs)+' subscribers gained</div><button class="secondary youtube-copy-idea" type="button" data-idea-index="'+i+'" style="margin-top:10px;width:100%">Copy script brief</button></article>').join("");
+ host.dataset.ideas="[]";
+ const ideas=Array.isArray(report?.ideas)?report.ideas:[];
+ if(!ideas.length){host.innerHTML='<div class="muted">Not enough verified channel data to rank ideas. Refresh analytics after YouTube reports more data.</div>';return;}
+ const momentum=report.momentum;
+ const trend=momentum&&Number.isFinite(momentum.change_percent)?'Channel views: '+(momentum.change_percent>0?'+':'')+momentum.change_percent+'% · latest 7 days vs previous 7 days. ':'Comparable 7-day channel momentum unavailable. ';
+ host.innerHTML='<div class="muted" style="grid-column:1/-1;font-size:11px;line-height:1.6">'+escapeHtml(trend+'Relative opportunity score within '+report.cohort_size+' reported top videos; not a viral prediction.')+'</div>'+ideas.map((idea,i)=>'<article style="padding:12px;border:1px solid var(--line-soft);border-radius:10px;background:rgba(10,15,25,.45);min-width:0"><div class="content-label">OPPORTUNITY '+(i+1)+' · '+escapeHtml(idea.confidence)+' evidence</div><b style="display:block;font-size:12px;line-height:1.5;margin:7px 0;overflow-wrap:anywhere">'+escapeHtml(idea.title)+'</b><strong>'+Number(idea.score)+'/100</strong><div class="muted" style="font-size:10px;line-height:1.6">Source: '+escapeHtml(idea.source_title)+'<br>'+formatAnalyticsNumber(idea.views)+' views · '+(idea.engagement_rate===null?'Engagement unavailable':Number(idea.engagement_rate).toFixed(2)+'% engagement')+'</div><button class="secondary youtube-copy-idea" type="button" data-idea-index="'+i+'" style="margin-top:10px;width:100%">Copy script brief</button></article>').join("");
  host.dataset.ideas=JSON.stringify(ideas);
 }
 $("youtubeContentIntelligence")?.addEventListener("click",async event=>{
@@ -2242,6 +2233,7 @@ async function refreshYouTubeAnalytics(){
  }catch(error){
   for(const id of ["ytAnalyticsViews","ytAnalyticsLikes","ytAnalyticsComments","ytAnalyticsSubs","ytAnalyticsEngagement"]){const el=$(id);if(el)el.textContent="—";}
   const chart=$("youtubeAnalyticsChart"),top=$("youtubeAnalyticsTop");if(chart)chart.textContent="Analytics unavailable.";if(top)top.textContent="Analytics unavailable.";
+  buildYouTubeContentInsights(null);
   if(notice){notice.style.color="var(--red)";notice.textContent=error.message||"Could not load YouTube analytics.";}
  }finally{if(button){button.disabled=false;button.textContent="↻ Refresh stats";}}
 }
