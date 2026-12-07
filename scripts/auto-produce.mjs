@@ -1,8 +1,9 @@
-import { chromium } from 'playwright';
+import { renderSavedEpisode, RENDER_PROFILE } from './render-saved-episode.mjs';
 import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 const BASE='https://facelesslab-api.joshdrn18.workers.dev', SITE='https://facelesslab.pages.dev/';
 const email=process.env.FACELESSLAB_EMAIL,password=process.env.FACELESSLAB_PASSWORD;
 const mode=process.env.FACELESSLAB_MODE||'private';
@@ -16,7 +17,11 @@ let publishAt=null;
 if(mode==='public'){
  if(!['12','20'].includes(slot))throw new Error('Public run requires an explicit WIB publishing slot');
  const utc=new Date();utc.setUTCHours(Number(slot)-7,0,0,0);publishAt=utc;
- if(publishAt.getTime()-Date.now()<120000||publishAt.getTime()-Date.now()>90*60000)throw new Error('Publishing window missed or invalid; skip rather than upload late');
+ const remainingMs=publishAt.getTime()-Date.now();
+ if(remainingMs<120000||remainingMs>90*60000){
+  console.log('::notice::Production skipped: outside authorized publishing window; target='+publishAt.toISOString()+' remainingMs='+remainingMs+'. No upload queued.');
+  process.exit(0);
+ }
 }
 let token,browser,workdir,returnAudit=false;
 async function api(path,method='GET',body){
@@ -26,6 +31,32 @@ async function api(path,method='GET',body){
  return data;
 }
 const episode=t=>Number(String(t||'').match(/\bPart\s+(\d+)\b/i)?.[1]||0);
+function inspectSavedAssets(script,voice,visuals,subtitles){
+ const scenes=Array.isArray(script?.scenes)?script.scenes:[];
+ const sceneIds=scenes.map(scene=>Number(scene.scene));
+ const readyIds=new Set((Array.isArray(visuals?.visuals)?visuals.visuals:[]).filter(v=>v?.generation_id&&Number(v.bytes)>0).map(v=>Number(v.scene_number)));
+ const missingScenes=sceneIds.filter(id=>!readyIds.has(id));
+ const scriptReady=Boolean(script&&scenes.length&&sceneIds.every(id=>Number.isInteger(id)&&id>0)&&new Set(sceneIds).size===sceneIds.length);
+ const voiceReady=Boolean(voice?.voice?.generation_id&&Number(voice.voice.bytes)>0);
+ const subtitleReady=Array.isArray(subtitles?.subtitles?.cues)&&subtitles.subtitles.cues.length>0;
+ return {scriptReady,voiceReady,sceneCount:scenes.length,missingScenes,subtitleReady,ready:scriptReady&&voiceReady&&missingScenes.length===0&&subtitleReady};
+}
+function checkpointIdentity(projectId, scriptState, voice, visuals, subtitles) {
+ const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
+ const sceneNumbers=new Set((scriptState.script?.scenes||[]).map(s=>Number(s.scene)));
+ const frames=(visuals.visuals||[]).filter(v=>sceneNumbers.has(Number(v.scene_number))).map(v=>({scene:Number(v.scene_number),generation:v.generation_id,bytes:Number(v.bytes)})).sort((a,b)=>a.scene-b.scene);
+ if(!scriptState.generation_id||!voice.voice?.generation_id||!subtitles.generation_id||frames.length!==sceneNumbers.size||new Set(frames.map(v=>v.scene)).size!==frames.length)throw Error('Incomplete or ambiguous render checkpoint identity');
+ return JSON.stringify(canonical({profile:RENDER_PROFILE+'-720-en-burn',projectId,scriptGeneration:scriptState.generation_id,script:scriptState.script,voiceGeneration:voice.voice.generation_id,frames,subtitleGeneration:subtitles.generation_id,captions:subtitles.subtitles.cues}));
+}
+function findCheckpoint(list,title){
+ if(list?.truncated!==false||!Array.isArray(list.backups))throw Error('Backup listing incomplete; refusing ambiguous checkpoint recovery');
+ const matches=list.backups.filter(b=>b.title===title);
+ if(matches.length>1)throw Error('Multiple matching render checkpoints; inspect before retry');
+ if(!matches.length)return null;
+ const b=matches[0];
+ if(!/^[a-f0-9-]{36}$/i.test(b.id)||!Number.isInteger(b.size)||b.size<10000||b.size>85*1024*1024||Number(b.quality)!==720||!Number.isFinite(Number(b.duration))||Number(b.duration)<10||Number(b.duration)>181)throw Error('Stored checkpoint metadata invalid; no automatic re-render');
+ return b;
+}
 try{
  token=(await api('/api/auth/login','POST',{email,password})).token;
  if(!token)throw new Error('Login failed');
@@ -100,35 +131,73 @@ try{
  let scriptState=await api('/api/projects/'+id+'/script');
  if(reuseOnly&&!scriptState.script)throw new Error('Saved script missing; no inference allowed during pilot');
  if(!scriptState.script&&!['queued','processing'].includes(scriptState.status))await api('/api/projects/'+id+'/generate-script','POST',{});
+ let checkpointTitle=null,recoveredBackup=null,savedAssets=null;
+ if(reuseOnly){
+  const [voice,visuals,subtitles]=await Promise.all(['voice','visuals','subtitles'].map(stage=>api('/api/projects/'+id+'/'+stage)));
+  const checkpoint=inspectSavedAssets(scriptState.script,voice,visuals,subtitles);
+  console.log('Saved asset checkpoint: '+JSON.stringify(checkpoint));
+  if(!checkpoint.ready)throw new Error('Saved asset checkpoint incomplete; no generation or render started. Inspect missing stages in the checkpoint.');
+  savedAssets={scriptState,voice,visuals,subtitles};
+  if(mode==='public'){
+   checkpointTitle='FL-CP-native-v1-'+id+'-'+createHash('sha256').update(checkpointIdentity(id,scriptState,voice,visuals,subtitles)).digest('hex');
+   recoveredBackup=findCheckpoint(await api('/api/video-backups'),checkpointTitle);
+  }
+ }
+ workdir=await mkdtemp(join(tmpdir(),'facelesslab-'));
+ const file=join(workdir,'episode.mp4');
+ if(recoveredBackup){
+  const saved=await fetch(BASE+'/api/video-backups/'+recoveredBackup.id,{headers:{authorization:'Bearer '+token},signal:AbortSignal.timeout(120000)});
+  if(!saved.ok||Number(saved.headers.get('content-length'))!==recoveredBackup.size)throw Error('Stored render checkpoint could not be verified');
+  const bytes=Buffer.from(await saved.arrayBuffer());
+  if(bytes.length!==recoveredBackup.size)throw Error('Stored render checkpoint size mismatch');
+  await writeFile(file,bytes);
+  console.log('Recovered saved render checkpoint; skipping browser rendering.');
+ }else if(reuseOnly){
+  const download=async(path,maxBytes)=>{
+   const response=await fetch(BASE+path,{headers:{authorization:'Bearer '+token},signal:AbortSignal.timeout(90000)});
+   if(!response.ok||!response.body)throw Error('Saved media download failed: HTTP '+response.status);
+   const announced=Number(response.headers.get('content-length')||0);
+   if(announced>maxBytes)throw Error('Saved media exceeds download budget');
+   const reader=response.body.getReader(),chunks=[];let size=0;
+   try{
+    for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>maxBytes){await reader.cancel();throw Error('Saved media exceeds download budget');}chunks.push(Buffer.from(value));}
+   }finally{reader.releaseLock();}
+   if(!size||(announced&&announced!==size))throw Error('Saved media size mismatch');
+   return Buffer.concat(chunks,size);
+  };
+  const nativeResult=await renderSavedEpisode({projectId:id,...savedAssets,workdir,outputPath:file,download});
+  console.log('Native cinematic render: '+JSON.stringify(nativeResult));
+ }else{
+ const {chromium}=await import('playwright');
  browser=await chromium.launch({headless:true,args:['--disable-dev-shm-usage','--autoplay-policy=no-user-gesture-required']});
  const context=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:'block'});
  await context.addInitScript(session=>{if(location.origin==='https://facelesslab.pages.dev')localStorage.setItem('facelesslab_token',session)},token);
  const page=await context.newPage();
- await page.route(BASE+'/**',route=>{const req=route.request();return req.method()==='POST'&&(reuseOnly||req.url()===BASE+'/api/video-backups')?route.abort():route.continue();});
+ await page.route(BASE+'/**',route=>{const req=route.request();const mutating=!['GET','HEAD','OPTIONS'].includes(req.method());return (reuseOnly&&mutating)||(req.method()==='POST'&&req.url()===BASE+'/api/video-backups')?route.abort():route.continue();});
  await page.goto(SITE,{waitUntil:'domcontentloaded',timeout:60000});
  await page.waitForFunction(()=>typeof refreshProjects==='function'&&!!document.getElementById('appScreen')&&!document.getElementById('appScreen').classList.contains('hidden'),{},{timeout:90000});
- await page.evaluate(async id=>{
+ await page.evaluate(async ({id,reuseOnly})=>{
   await waitForScheduledScript(id); await refreshProjects(); await loadSavedScript(id);
   const voice=await api('/api/projects/'+id+'/voice');
+  if(!voice.voice&&reuseOnly)throw new Error('Saved voice unavailable; no inference allowed during pilot');
   if(!voice.voice&&!['queued','processing'].includes(voice.status))await api('/api/projects/'+id+'/generate-voice',{method:'POST',body:'{}'});
   await waitForScheduledVoice(id);await loadSavedVoice(id);
   const visual=await api('/api/projects/'+id+'/visuals');
   for(const v of visual.visuals||[])await showSceneVisual(id,v.scene_number,v);
   const button=$('visual-all-btn-'+id);if(!button)throw new Error('Visual editor unavailable');
-  await generateAllSceneVisuals(id,button);
+  if(!reuseOnly)await generateAllSceneVisuals(id,button);
   const sub=await api('/api/projects/'+id+'/subtitles');
-  if(!sub.subtitles?.cues?.length)await requestProjectSubtitles(id);
+  if(!sub.subtitles?.cues?.length){if(reuseOnly)throw new Error('Saved captions unavailable; no inference allowed during pilot');await requestProjectSubtitles(id);}
   else renderSubtitleResult(id,sub.subtitles);
- },id);
+ },{id,reuseOnly});
  console.log('Assets ready');
  await page.evaluate(async id=>{
   const q=$('editor-quality-'+id);if(q)q.value='720';
   const lang=$('editor-subtitle-language-'+id);if(lang)lang.value='en';
+  const captions=$('editor-captions-'+id);if(captions)captions.value='burn';
   const button=$('editor-btn-'+id);if(!button)throw new Error('Render editor unavailable');
   await renderProjectVideo(id,button);
  },id);
- workdir=await mkdtemp(join(tmpdir(),'facelesslab-'));
- const file=join(workdir,'episode.mp4');
  const bytes=await page.evaluate(async id=>{
   const url=window.facelessRenderedUrls?.[id];if(!url)throw new Error('No rendered video');
   const blob=await (await fetch(url)).blob();
@@ -136,22 +205,36 @@ try{
   return await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.onerror=()=>reject(new Error('Read render failed'));reader.readAsDataURL(blob);});
  },id);
  await writeFile(file,Buffer.from(bytes,'base64'));
+ }
  const result=JSON.parse(execFileSync('ffprobe',['-v','error','-show_streams','-show_format','-of','json',file],{encoding:'utf8'}));
  const video=result.streams.find(s=>s.codec_type==='video'),audio=result.streams.find(s=>s.codec_type==='audio'),duration=Number(result.format.duration);
- if(!video||!audio||video.height<=video.width||!Number.isFinite(duration)||duration<10||duration>181||video.codec_name!=='h264')throw new Error('Rendered file failed video/audio validation');
+ if(!video||!audio||video.height<=video.width||!Number.isFinite(Number(result.format.size))||Number(result.format.size)<10000||Number(result.format.size)>85*1024*1024||!Number.isFinite(duration)||duration<10||duration>181||video.codec_name!=='h264')throw new Error('Rendered file failed video/audio validation');
  if(Math.abs(Number(audio.duration||duration)-duration)>2)throw new Error('Audio/video duration mismatch');
  execFileSync('ffmpeg',['-v','error','-xerror','-i',file,'-f','null','-'],{timeout:120000});
  console.log('Native media verification: '+JSON.stringify({width:video.width,height:video.height,duration,audio:audio.codec_name,video:video.codec_name,size:Number(result.format.size)}));
  if(mode==='render-only'){
   console.log('Render-only pilot passed; no new AI, backup or publishing requests allowed.');
  }else{
- if(publishAt&&publishAt.getTime()-Date.now()<120000)throw new Error('Render finished too late for requested slot; no upload queued');
- const data=await readFile(file);
- const scriptForBackup=(await api('/api/projects/'+id+'/script')).script;
- const backupResponse=await fetch(BASE+'/api/video-backups',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'video/mp4','x-video-title':encodeURIComponent(String(scriptForBackup?.title||'FacelessLab episode').slice(0,160)),'x-video-duration':String(duration),'x-video-quality':'720'},body:data,signal:AbortSignal.timeout(120000)});
- if(!backupResponse.ok)throw new Error('Cloud backup rejected: HTTP '+backupResponse.status);
- const backup=(await backupResponse.json()).backup;
- if(!backup?.id)throw new Error('R2 backup missing');
+ let backup=recoveredBackup;
+ if(checkpointTitle){
+  const [freshScript,voice,visuals,subtitles]=await Promise.all(['script','voice','visuals','subtitles'].map(stage=>api('/api/projects/'+id+'/'+stage)));
+  const freshTitle='FL-CP-native-v1-'+id+'-'+createHash('sha256').update(checkpointIdentity(id,freshScript,voice,visuals,subtitles)).digest('hex');
+  if(freshTitle!==checkpointTitle)throw Error('Source assets changed during rendering; do not reuse or publish stale checkpoint');
+ }
+ if(!backup){
+  if(!checkpointTitle&&publishAt&&publishAt.getTime()-Date.now()<120000)throw new Error('Render finished too late for requested slot; no upload queued');
+  const data=await readFile(file);
+  const scriptForBackup=(await api('/api/projects/'+id+'/script')).script;
+  const backupResponse=await fetch(BASE+'/api/video-backups',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'video/mp4','x-video-title':encodeURIComponent(checkpointTitle||String(scriptForBackup?.title||'FacelessLab episode').slice(0,160)),'x-video-duration':String(duration),'x-video-quality':'720'},body:data,signal:AbortSignal.timeout(120000)});
+  if(!backupResponse.ok)throw new Error('Cloud backup rejected: HTTP '+backupResponse.status);
+  backup=(await backupResponse.json()).backup;
+  if(!backup?.id||Number(backup.size)!==data.length)throw new Error('R2 backup missing or size mismatch');
+  if(checkpointTitle)console.log('Durable render checkpoint saved.');
+ }
+ if(publishAt&&publishAt.getTime()-Date.now()<120000){
+  console.log('::notice::Publishing window missed after media verification. Checkpoint retained; no upload queued.');
+  returnAudit=true;
+ }else{
  const script=(await api('/api/projects/'+id+'/script')).script;
  if(!script)throw new Error('Script missing');
  const rawTitle=String(script.title||script.youtube_title_options?.[0]||'').replace(/^Part\s+\d+\s*[:—–-]?\s*/i,'');
@@ -162,10 +245,12 @@ try{
  if(jobs.some(j=>j.platform==='youtube'&&episode(j.title)===next))throw new Error('Duplicate publishing job detected before upload');
  const previous=jobs.find(j=>j.platform==='youtube'&&episode(j.title)===next-1&&j.status==='published'&&j.privacy==='public');
  const description=String(script.youtube_description||script.hook||'Kenji protects Neo-Tokyo.').trim()+(previous?.provider_url?'\n\nPrevious episode: '+previous.provider_url:'')+'\n\nSubscribe for the next chapter.';
+ if(publishAt&&publishAt.getTime()-Date.now()<120000)throw Error('Publishing window expired before queue request; checkpoint retained');
  const job=(await api('/api/publishing/jobs','POST',{backup_id:backup.id,platform:'youtube',title,description,hashtags:(Array.isArray(script.hashtags)?script.hashtags:[]).join(' '),tags,privacy:mode,scheduled_at:(publishAt||new Date(Date.now()+90000)).toISOString()})).job;
  if(!job?.id)throw new Error('Publish job missing');
  console.log('Upload queued: Part '+next+' at '+(publishAt?.toISOString()||'next available time'));
  if(!publishAt)for(let i=0;i<40;i++){await sleep(15000);const current=(await api('/api/publishing/jobs')).jobs?.find(j=>j.id===job.id);if(current?.status==='published'){console.log('Published '+current.provider_url);break;}if(['failed','cancelled'].includes(current?.status))throw new Error('Publishing failed; inspect dashboard');if(i===39)throw new Error('Publishing pending; do not duplicate');}
+ }
  }
  }
 }
