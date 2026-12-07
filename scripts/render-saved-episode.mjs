@@ -1,5 +1,6 @@
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { renderCinematic, RENDER_PROFILE } from './native-cinematic-render.mjs';
 
 export async function renderSavedEpisode({projectId,scriptState,voice,visuals,subtitles,workdir,outputPath,download,render=renderCinematic}){
@@ -22,10 +23,15 @@ export async function renderSavedEpisode({projectId,scriptState,voice,visuals,su
  const root='/api/projects/'+projectId;
  const voicePath=join(workdir,'native-voice');
  await writeFile(voicePath,await download(root+'/voice/audio',20*1024*1024));
- const scenes=[];
+ const scenes=[],seenHashes=new Set();
  for(let i=0;i<ordered.length;i++){
   const imagePath=join(workdir,'native-scene-'+i);
-  await writeFile(imagePath,await download(root+'/visuals/'+sceneMeta[i].generation_id+'/image',8*1024*1024));
+  const bytes=await download(root+'/visuals/'+sceneMeta[i].generation_id+'/image',8*1024*1024);
+  const digest=createHash('sha256').update(bytes).digest('hex');
+  if(sceneMeta[i].content_sha256&&sceneMeta[i].content_sha256!==digest)throw Error('Saved scene image integrity mismatch: '+(i+1));
+  if(seenHashes.has(digest))throw Error('Duplicate scene image bytes: '+(i+1)+'; no render started');
+  seenHashes.add(digest);
+  await writeFile(imagePath,bytes);
   scenes.push({imagePath,weight:chosen[i],camera_direction:ordered[i].camera_direction,visual_prompt:ordered[i].visual_prompt,transition:ordered[i].transition});
  }
  return render({scenes,voicePath,cues:captions.map(c=>({start:Number(c.start),end:Number(c.end),text:String(c.text||'')})),outputPath,quality:720,fps:30,motion:'cinematic'});
