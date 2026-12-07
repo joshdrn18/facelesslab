@@ -3,8 +3,9 @@ import { mkdtemp, rm, writeFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { inspectSceneSimilarity } from './scene-similarity.mjs';
+import { validatedCueWords,speechAlignedWeights } from './speech-timeline.mjs';
 
-export const RENDER_PROFILE = 'native-cinematic-v6';
+export const RENDER_PROFILE = 'native-cinematic-v7';
 // Resolve a bounded camera vocabulary from the storyboard, never raw filter text.
 export function sceneDirection(scene,index){
  const hint=String(scene?.camera_direction||'').toLowerCase().trim();
@@ -76,19 +77,34 @@ export function buildCaptionAss(cues,duration,width,height){
   if(!Array.isArray(cues)||!cues.length||cues.length>500)throw Error('Invalid caption cues');
   const font=Math.round(width*.053),margin=Math.round(height*.20);
   const header='[Script Info]\nScriptType: v4.00+\nPlayResX: '+width+'\nPlayResY: '+height+'\nWrapStyle: 0\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,DejaVu Sans,'+font+',&H00FFFFFF,&H0000D7FF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,2,'+Math.round(width*.10)+','+Math.round(width*.16)+','+margin+',1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n';
-  const rows=cues.map(c=>{
+  const rows=cues.flatMap(c=>{
     const start=Math.max(0,Number(c.start)),end=Math.min(duration,Number(c.end));
     if(!Number.isFinite(start)||!Number.isFinite(end)||end-start<.04)return null;
     // Prevent ASS override or escape injection from arbitrary subtitle text.
     const text=String(c.text||'').replace(/[{}\\]/g,' ').replace(/\r?\n/g,' ').replace(/\s+/g,' ').trim().slice(0,220);
     if(!text)return null;
     const fade=Math.min(70,Math.floor((end-start)*1000/5));
+    const line=(a,b,body)=>'Dialogue: 0,'+assTime(a)+','+assTime(b)+',Default,,0,0,0,,'+body;
+    const words=validatedCueWords(c,duration);
+    if(words){
+      const cleaned=words.map(w=>w.text.replace(/[{}\\]/g,' ').replace(/\s+/g,' ').trim());
+      // Stable phrase layout throughout the cue; only the current word changes color.
+      const plain=cleaned.join(' ');
+      const events=[];let cursor=start;
+      for(let i=0;i<words.length;i++){
+        const a=Math.max(cursor,words[i].start),b=Math.min(end,words[i].end);
+        if(a-cursor>=.01)events.push(line(cursor,a,plain));
+        if(b-a>=.01)events.push(line(a,b,cleaned.map((w,j)=>i===j?'{\\c&H00D7FF&}'+w+'{\\c&HFFFFFF&}':w).join(' ')));
+        cursor=Math.max(cursor,b);
+      }
+      if(end-cursor>=.01)events.push(line(cursor,end,plain));
+      if(events.length)return events;
+    }
     const animation=fade>=15?'{\\fad('+fade+','+fade+')}':'';
-    // Editorial emphasis, not invented word-level speech alignment.
     const parts=text.split(' ');
     const emphasis=parts.length>=3?parts.findIndex(w=>w.length>=6):-1;
     if(emphasis>=0)parts[emphasis]='{\\c&H00D7FF&}'+parts[emphasis]+'{\\c&HFFFFFF&}';
-    return 'Dialogue: 0,'+assTime(start)+','+assTime(end)+',Default,,0,0,0,,'+animation+parts.join(' ');
+    return line(start,end,animation+parts.join(' '));
   }).filter(Boolean);
   if(!rows.length)throw Error('No usable caption cues');
   return header+rows.join('\n')+'\n';
@@ -110,7 +126,8 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
   const voiceMeta=probe(voice);
   const seconds=Number(voiceMeta.format?.duration);
   if(!voiceMeta.streams?.some(s=>s.codec_type==='audio'))throw Error('Voice asset has no audio stream');
-  const frames=allocateSceneFrames(scenes.map(s=>Number(s.weight)),seconds,fps);
+  const aligned=speechAlignedWeights(scenes,cues,seconds);
+  const frames=allocateSceneFrames(aligned||scenes.map(s=>Number(s.weight)),seconds,fps);
   const work=await mkdtemp(join(tmpdir(),'faceless-native-'));
   try{
     const list=[];
@@ -143,6 +160,6 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
     const rendered=probe(output),v=rendered.streams?.find(s=>s.codec_type==='video'),a=rendered.streams?.find(s=>s.codec_type==='audio');
     if(!v||!a||v.width!==width||v.height!==height||v.codec_name!=='h264'||Math.abs(Number(rendered.format.duration)-seconds)>.15)throw Error('Native render validation failed');
     ffmpeg(['-xerror','-i',output,'-f','null','-'],work);
-    return {profile:RENDER_PROFILE,width,height,fps,similarity,audio_mastering:{target_lufs:-16,true_peak_target_db:-1.5},frames:frames.reduce((a,b)=>a+b,0),duration:Number(rendered.format.duration),bytes:(await stat(output)).size};
+    return {profile:RENDER_PROFILE,width,height,fps,similarity,scene_timing:aligned?'verified-word-timestamps':'weighted-estimate',audio_mastering:{target_lufs:-16,true_peak_target_db:-1.5},frames:frames.reduce((a,b)=>a+b,0),duration:Number(rendered.format.duration),bytes:(await stat(output)).size};
   }finally{await rm(work,{recursive:true,force:true});}
 }
