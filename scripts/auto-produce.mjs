@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 const BASE='https://facelesslab-api.joshdrn18.workers.dev', SITE='https://facelesslab.pages.dev/';
 const email=process.env.FACELESSLAB_EMAIL,password=process.env.FACELESSLAB_PASSWORD;
 const mode=process.env.FACELESSLAB_MODE||'private';
@@ -39,6 +40,22 @@ function inspectSavedAssets(script,voice,visuals,subtitles){
  const voiceReady=Boolean(voice?.voice?.generation_id&&Number(voice.voice.bytes)>0);
  const subtitleReady=Array.isArray(subtitles?.subtitles?.cues)&&subtitles.subtitles.cues.length>0;
  return {scriptReady,voiceReady,sceneCount:scenes.length,missingScenes,subtitleReady,ready:scriptReady&&voiceReady&&missingScenes.length===0&&subtitleReady};
+}
+function checkpointIdentity(projectId, scriptState, voice, visuals, subtitles) {
+ const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
+ const sceneNumbers=new Set((scriptState.script?.scenes||[]).map(s=>Number(s.scene)));
+ const frames=(visuals.visuals||[]).filter(v=>sceneNumbers.has(Number(v.scene_number))).map(v=>({scene:Number(v.scene_number),generation:v.generation_id,bytes:Number(v.bytes)})).sort((a,b)=>a.scene-b.scene);
+ if(!scriptState.generation_id||!voice.voice?.generation_id||!subtitles.generation_id||frames.length!==sceneNumbers.size||new Set(frames.map(v=>v.scene)).size!==frames.length)throw Error('Incomplete or ambiguous render checkpoint identity');
+ return JSON.stringify(canonical({profile:'fl-render-v1-720-en-burn',projectId,scriptGeneration:scriptState.generation_id,script:scriptState.script,voiceGeneration:voice.voice.generation_id,frames,subtitleGeneration:subtitles.generation_id,captions:subtitles.subtitles.cues}));
+}
+function findCheckpoint(list,title){
+ if(list?.truncated!==false||!Array.isArray(list.backups))throw Error('Backup listing incomplete; refusing ambiguous checkpoint recovery');
+ const matches=list.backups.filter(b=>b.title===title);
+ if(matches.length>1)throw Error('Multiple matching render checkpoints; inspect before retry');
+ if(!matches.length)return null;
+ const b=matches[0];
+ if(!/^[a-f0-9-]{36}$/i.test(b.id)||!Number.isInteger(b.size)||b.size<10000||b.size>85*1024*1024||Number(b.quality)!==720||!Number.isFinite(Number(b.duration))||Number(b.duration)<10||Number(b.duration)>181)throw Error('Stored checkpoint metadata invalid; no automatic re-render');
+ return b;
 }
 try{
  token=(await api('/api/auth/login','POST',{email,password})).token;
@@ -114,12 +131,27 @@ try{
  let scriptState=await api('/api/projects/'+id+'/script');
  if(reuseOnly&&!scriptState.script)throw new Error('Saved script missing; no inference allowed during pilot');
  if(!scriptState.script&&!['queued','processing'].includes(scriptState.status))await api('/api/projects/'+id+'/generate-script','POST',{});
+ let checkpointTitle=null,recoveredBackup=null;
  if(reuseOnly){
   const [voice,visuals,subtitles]=await Promise.all(['voice','visuals','subtitles'].map(stage=>api('/api/projects/'+id+'/'+stage)));
   const checkpoint=inspectSavedAssets(scriptState.script,voice,visuals,subtitles);
   console.log('Saved asset checkpoint: '+JSON.stringify(checkpoint));
   if(!checkpoint.ready)throw new Error('Saved asset checkpoint incomplete; no generation or render started. Inspect missing stages in the checkpoint.');
+  if(mode==='public'){
+   checkpointTitle='FL-CP-v1-'+id+'-'+createHash('sha256').update(checkpointIdentity(id,scriptState,voice,visuals,subtitles)).digest('hex');
+   recoveredBackup=findCheckpoint(await api('/api/video-backups'),checkpointTitle);
+  }
  }
+ workdir=await mkdtemp(join(tmpdir(),'facelesslab-'));
+ const file=join(workdir,'episode.mp4');
+ if(recoveredBackup){
+  const saved=await fetch(BASE+'/api/video-backups/'+recoveredBackup.id,{headers:{authorization:'Bearer '+token},signal:AbortSignal.timeout(120000)});
+  if(!saved.ok||Number(saved.headers.get('content-length'))!==recoveredBackup.size)throw Error('Stored render checkpoint could not be verified');
+  const bytes=Buffer.from(await saved.arrayBuffer());
+  if(bytes.length!==recoveredBackup.size)throw Error('Stored render checkpoint size mismatch');
+  await writeFile(file,bytes);
+  console.log('Recovered saved render checkpoint; skipping browser rendering.');
+ }else{
  browser=await chromium.launch({headless:true,args:['--disable-dev-shm-usage','--autoplay-policy=no-user-gesture-required']});
  const context=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:'block'});
  await context.addInitScript(session=>{if(location.origin==='https://facelesslab.pages.dev')localStorage.setItem('facelesslab_token',session)},token);
@@ -145,11 +177,10 @@ try{
  await page.evaluate(async id=>{
   const q=$('editor-quality-'+id);if(q)q.value='720';
   const lang=$('editor-subtitle-language-'+id);if(lang)lang.value='en';
+  const captions=$('editor-captions-'+id);if(captions)captions.value='burn';
   const button=$('editor-btn-'+id);if(!button)throw new Error('Render editor unavailable');
   await renderProjectVideo(id,button);
  },id);
- workdir=await mkdtemp(join(tmpdir(),'facelesslab-'));
- const file=join(workdir,'episode.mp4');
  const bytes=await page.evaluate(async id=>{
   const url=window.facelessRenderedUrls?.[id];if(!url)throw new Error('No rendered video');
   const blob=await (await fetch(url)).blob();
@@ -157,6 +188,7 @@ try{
   return await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.onerror=()=>reject(new Error('Read render failed'));reader.readAsDataURL(blob);});
  },id);
  await writeFile(file,Buffer.from(bytes,'base64'));
+ }
  const result=JSON.parse(execFileSync('ffprobe',['-v','error','-show_streams','-show_format','-of','json',file],{encoding:'utf8'}));
  const video=result.streams.find(s=>s.codec_type==='video'),audio=result.streams.find(s=>s.codec_type==='audio'),duration=Number(result.format.duration);
  if(!video||!audio||video.height<=video.width||!Number.isFinite(duration)||duration<10||duration>181||video.codec_name!=='h264')throw new Error('Rendered file failed video/audio validation');
@@ -166,13 +198,26 @@ try{
  if(mode==='render-only'){
   console.log('Render-only pilot passed; no new AI, backup or publishing requests allowed.');
  }else{
- if(publishAt&&publishAt.getTime()-Date.now()<120000)throw new Error('Render finished too late for requested slot; no upload queued');
- const data=await readFile(file);
- const scriptForBackup=(await api('/api/projects/'+id+'/script')).script;
- const backupResponse=await fetch(BASE+'/api/video-backups',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'video/mp4','x-video-title':encodeURIComponent(String(scriptForBackup?.title||'FacelessLab episode').slice(0,160)),'x-video-duration':String(duration),'x-video-quality':'720'},body:data,signal:AbortSignal.timeout(120000)});
- if(!backupResponse.ok)throw new Error('Cloud backup rejected: HTTP '+backupResponse.status);
- const backup=(await backupResponse.json()).backup;
- if(!backup?.id)throw new Error('R2 backup missing');
+ let backup=recoveredBackup;
+ if(checkpointTitle){
+  const [freshScript,voice,visuals,subtitles]=await Promise.all(['script','voice','visuals','subtitles'].map(stage=>api('/api/projects/'+id+'/'+stage)));
+  const freshTitle='FL-CP-v1-'+id+'-'+createHash('sha256').update(checkpointIdentity(id,freshScript,voice,visuals,subtitles)).digest('hex');
+  if(freshTitle!==checkpointTitle)throw Error('Source assets changed during rendering; do not reuse or publish stale checkpoint');
+ }
+ if(!backup){
+  if(!checkpointTitle&&publishAt&&publishAt.getTime()-Date.now()<120000)throw new Error('Render finished too late for requested slot; no upload queued');
+  const data=await readFile(file);
+  const scriptForBackup=(await api('/api/projects/'+id+'/script')).script;
+  const backupResponse=await fetch(BASE+'/api/video-backups',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'video/mp4','x-video-title':encodeURIComponent(checkpointTitle||String(scriptForBackup?.title||'FacelessLab episode').slice(0,160)),'x-video-duration':String(duration),'x-video-quality':'720'},body:data,signal:AbortSignal.timeout(120000)});
+  if(!backupResponse.ok)throw new Error('Cloud backup rejected: HTTP '+backupResponse.status);
+  backup=(await backupResponse.json()).backup;
+  if(!backup?.id||Number(backup.size)!==data.length)throw new Error('R2 backup missing or size mismatch');
+  if(checkpointTitle)console.log('Durable render checkpoint saved.');
+ }
+ if(publishAt&&publishAt.getTime()-Date.now()<120000){
+  console.log('::notice::Publishing window missed after media verification. Checkpoint retained; no upload queued.');
+  returnAudit=true;
+ }else{
  const script=(await api('/api/projects/'+id+'/script')).script;
  if(!script)throw new Error('Script missing');
  const rawTitle=String(script.title||script.youtube_title_options?.[0]||'').replace(/^Part\s+\d+\s*[:—–-]?\s*/i,'');
@@ -183,10 +228,12 @@ try{
  if(jobs.some(j=>j.platform==='youtube'&&episode(j.title)===next))throw new Error('Duplicate publishing job detected before upload');
  const previous=jobs.find(j=>j.platform==='youtube'&&episode(j.title)===next-1&&j.status==='published'&&j.privacy==='public');
  const description=String(script.youtube_description||script.hook||'Kenji protects Neo-Tokyo.').trim()+(previous?.provider_url?'\n\nPrevious episode: '+previous.provider_url:'')+'\n\nSubscribe for the next chapter.';
+ if(publishAt&&publishAt.getTime()-Date.now()<120000)throw Error('Publishing window expired before queue request; checkpoint retained');
  const job=(await api('/api/publishing/jobs','POST',{backup_id:backup.id,platform:'youtube',title,description,hashtags:(Array.isArray(script.hashtags)?script.hashtags:[]).join(' '),tags,privacy:mode,scheduled_at:(publishAt||new Date(Date.now()+90000)).toISOString()})).job;
  if(!job?.id)throw new Error('Publish job missing');
  console.log('Upload queued: Part '+next+' at '+(publishAt?.toISOString()||'next available time'));
  if(!publishAt)for(let i=0;i<40;i++){await sleep(15000);const current=(await api('/api/publishing/jobs')).jobs?.find(j=>j.id===job.id);if(current?.status==='published'){console.log('Published '+current.provider_url);break;}if(['failed','cancelled'].includes(current?.status))throw new Error('Publishing failed; inspect dashboard');if(i===39)throw new Error('Publishing pending; do not duplicate');}
+ }
  }
  }
 }
