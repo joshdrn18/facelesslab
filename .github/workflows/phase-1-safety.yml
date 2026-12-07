@@ -2,10 +2,10 @@ name: FacelessLab Phase 1 Safety Tests
 on:
   push:
     branches: ['upgrade/phase-1-safety']
-    paths: ['src/**', 'tests/**', 'migrations/**', 'scripts/native-cinematic-render.mjs', '.github/workflows/phase-1-safety.yml']
+    paths: ['src/**', 'tests/**', 'migrations/**', 'scripts/native-cinematic-render.mjs', 'scripts/render-saved-episode.mjs', 'scripts/auto-produce.mjs', '.github/workflows/auto-production.yml', '.github/workflows/phase-1-safety.yml']
   pull_request:
     branches: [main]
-    paths: ['src/**', 'tests/**', 'migrations/**', 'scripts/native-cinematic-render.mjs', '.github/workflows/phase-1-safety.yml']
+    paths: ['src/**', 'tests/**', 'migrations/**', 'scripts/native-cinematic-render.mjs', 'scripts/render-saved-episode.mjs', 'scripts/auto-produce.mjs', '.github/workflows/auto-production.yml', '.github/workflows/phase-1-safety.yml']
 permissions:
   contents: read
 concurrency:
@@ -33,4 +33,6 @@ jobs:
           fi
           ffmpeg -hide_banner -filters | grep -E '[[:space:]]ass[[:space:]]'
       - name: Run offline cinematic render tests
-        run: node --test tests/native-cinematic-render.test.mjs
+        run: |
+          node --check scripts/auto-produce.mjs
+          node --test tests/native-cinematic-render.test.mjs tests/render-saved-episode.test.mjs
