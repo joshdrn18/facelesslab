@@ -5,9 +5,10 @@ on:
     branches: [main]
     paths: ['.github/workflows/auto-production.yml']
   schedule:
-    # Start production an hour before the 12:00 and 20:00 WIB publish targets; audit includes account subscription plans, all-account resource usage and fresh R2 snapshots.
-    - cron: '0 4 * * *'
-    - cron: '0 12 * * *'
+    # Start 77 minutes before the existing 12:00/20:00 WIB publish targets.
+    # Avoid the top-of-hour scheduling burst; keep the 90-minute authorization window.
+    - cron: '43 3 * * *'
+    - cron: '43 11 * * *'
 permissions:
   contents: read
 concurrency:
@@ -25,7 +26,34 @@ jobs:
           node-version: '22'
       - name: Check runner syntax
         run: node --check scripts/auto-produce.mjs
+      - name: Check authorized publishing window
+        id: window
+        env:
+          EVENT: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+          PAUSED: ${{ vars.FACELESSLAB_PAUSE }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync } from 'node:fs';
+          let proceed = true, slot = '';
+          if (process.env.EVENT === 'schedule' && process.env.PAUSED !== 'true') {
+            const slots = {'43 3 * * *': '12', '43 11 * * *': '20'};
+            slot = slots[process.env.SCHEDULE];
+            if (!slot) throw Error('Unrecognized authorized publishing schedule');
+            const target = new Date();
+            target.setUTCHours(Number(slot) - 7, 0, 0, 0);
+            const remainingMs = target.getTime() - Date.now();
+            // Reserve time for setup and rendering, in addition to final upload safety.
+            proceed = remainingMs >= 20 * 60000 && remainingMs <= 90 * 60000;
+            const status = proceed ? 'Eligible' : 'Skipped: insufficient production runway or outside authorized window';
+            const summary = status + ' | target=' + target.toISOString() + ' | remaining minutes=' + Math.floor(remainingMs / 60000);
+            console.log('::notice::' + summary);
+            appendFileSync(process.env.GITHUB_STEP_SUMMARY, '### Publishing window\n' + summary + '\n');
+          }
+          appendFileSync(process.env.GITHUB_OUTPUT, 'proceed=' + proceed + '\nslot=' + slot + '\n');
+          NODE
       - name: Validate configuration
+        if: steps.window.outputs.proceed == 'true'
         env:
           FACELESSLAB_EMAIL: ${{ secrets.FACELESSLAB_EMAIL }}
           FACELESSLAB_PASSWORD: ${{ secrets.FACELESSLAB_PASSWORD }}
@@ -59,25 +87,23 @@ jobs:
             console.log('Part 22 draft exists: '+result.id+'; status='+result.status);
           } finally {if(token) await api('/api/auth/logout','POST',{}).catch(()=>{});}
           NODE
-      - name: Install headless browser
-        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && vars.FACELESSLAB_PAUSE != 'true')
+      - name: Verify native renderer dependencies
+        if: steps.window.outputs.proceed == 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && vars.FACELESSLAB_PAUSE != 'true'))
         run: |
-          npm install --no-save --no-package-lock playwright@1.51.1
-          npx playwright install --with-deps chromium
-          sudo apt-get update -q
-          sudo apt-get install -y ffmpeg
-          command -v ffprobe
-          command -v ffmpeg
-      - name: Install audit dependency
-        if: (github.event_name == 'push' && github.event.head_commit.message != 'Prepare FacelessLab Part 22 draft') || (github.event_name == 'schedule' && vars.FACELESSLAB_PAUSE == 'true')
-        run: npm install --no-save --no-package-lock playwright@1.51.1
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update -q
+            sudo apt-get install -y ffmpeg
+          fi
+          ffmpeg -hide_banner -filters | grep -E '[[:space:]]ass[[:space:]]'
+          node --check scripts/native-cinematic-render.mjs
+          node --check scripts/render-saved-episode.mjs
       - name: Run production
-        if: github.event_name != 'push' || github.event.head_commit.message != 'Prepare FacelessLab Part 22 draft'
+        if: steps.window.outputs.proceed == 'true' && (github.event_name != 'push' || github.event.head_commit.message != 'Prepare FacelessLab Part 22 draft')
         env:
           FACELESSLAB_EMAIL: ${{ secrets.FACELESSLAB_EMAIL }}
           FACELESSLAB_PASSWORD: ${{ secrets.FACELESSLAB_PASSWORD }}
           FACELESSLAB_MODE: ${{ github.event_name == 'schedule' && vars.FACELESSLAB_PAUSE != 'true' && 'public' || (github.event_name == 'workflow_dispatch' && 'render-only' || 'budget-audit') }}
           # Owner-authorized Part 21 pilot. Live budget checks remain mandatory; no new AI.
           FACELESSLAB_PILOT_ONLY: 'true'
-          FACELESSLAB_PUBLISH_SLOT: ${{ github.event.schedule == '0 4 * * *' && '12' || github.event.schedule == '0 12 * * *' && '20' || '' }}
+          FACELESSLAB_PUBLISH_SLOT: ${{ steps.window.outputs.slot }}
         run: node scripts/auto-produce.mjs
