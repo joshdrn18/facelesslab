@@ -16,6 +16,10 @@ jobs:
           node-version: '22'
       - name: Verify native media tools
         run: |
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update -q
+            sudo apt-get install -y ffmpeg
+          fi
           command -v ffmpeg
           command -v ffprobe
           ffmpeg -hide_banner -filters | grep -E '[[:space:]]ass[[:space:]]'
