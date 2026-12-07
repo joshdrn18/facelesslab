@@ -640,6 +640,24 @@ function calendarInput(body,now=new Date()){
  return {date,slot,timezone:"Asia/Jakarta"};
 }
 
+async function commandCenterSnapshot(env,now=Date.now()){
+ const date=new Date(now).toISOString().slice(0,10),seconds=Math.floor(now/1000);
+ const section=async fn=>{try{return {available:true,...await fn()};}catch{return {available:false};}};
+ const all=async(sql,...args)=>(await env.DB.prepare(sql).bind(...args).all()).results||[];
+ const first=async(sql,...args)=>await env.DB.prepare(sql).bind(...args).first();
+ const [production,publishing,providers,budget,editorial]=await Promise.all([
+  section(async()=>({stages:await all("SELECT stage,status,COUNT(*) AS count FROM generations WHERE created_at>=? GROUP BY stage,status",seconds-86400),schedules:await all("SELECT status,COUNT(*) AS count FROM production_schedules GROUP BY status"),recent_failures:await all("SELECT stage,COUNT(*) AS count FROM generations WHERE status='failed' AND updated_at>=? GROUP BY stage",seconds-86400)})),
+  section(async()=>({statuses:await all("SELECT status,COUNT(*) AS count FROM publish_jobs GROUP BY status"),uncertain:Number((await first("SELECT COUNT(*) AS count FROM publish_jobs WHERE status='uploading' AND (provider_post_id IS NULL OR provider_post_id='')"))?.count||0),stalled:Number((await first("SELECT COUNT(*) AS count FROM publish_jobs WHERE status='queued' AND updated_at<=? AND (scheduled_at IS NULL OR scheduled_at<=?)",seconds-1800,seconds))?.count||0),next_scheduled_at:(await first("SELECT MIN(scheduled_at) AS next_at FROM publish_jobs WHERE status='queued' AND scheduled_at>?",seconds))?.next_at??null})),
+  section(async()=>({items:await providerSnapshot(env,now)})),
+  section(async()=>{
+   const [ai,text]=await Promise.all([first("SELECT analytics_neurons,faceless_requests,tts_characters,updated_at FROM ai_usage_daily_counters WHERE utc_date=?",date),first("SELECT requests,reserved_completion_tokens,updated_at FROM ai_text_daily_budget WHERE utc_date=?",date)]);
+   return {utc_date:date,workers_ai:ai?{requests:Number(ai.faceless_requests),request_cap:FACELESSLAB_DAILY_AI_REQUEST_LIMIT,tts_characters:Number(ai.tts_characters),tts_cap:FACELESSLAB_DAILY_TTS_CHARACTER_LIMIT,guard_neurons:Math.ceil(Number(ai.analytics_neurons)+Number(ai.tts_characters)*FACELESSLAB_TTS_NEURONS_PER_CHARACTER),neuron_cap:FACELESSLAB_ACCOUNT_NEURON_SOFT_STOP,recorded_at:ai.updated_at}:null,text_ai:text?{requests:Number(text.requests),request_cap:TEXT_DAILY_REQUEST_CAP,completion_tokens:Number(text.reserved_completion_tokens),token_cap:TEXT_DAILY_COMPLETION_CAP,recorded_at:text.updated_at}:null};
+  }),
+  section(async()=>({statuses:await all("SELECT status,COUNT(*) AS count FROM content_backlog WHERE status<>'archived' GROUP BY status")}))
+ ]);
+ return {checked_at:new Date(now).toISOString(),source:"D1 operational records; no live inference or billing probe",controls:{publishing_paused:env.PUBLISHING_PAUSED==="true",status_recovery_enabled:env.PUBLISH_STATUS_RECOVERY_ENABLED==="true",public_research_configured:env.YOUTUBE_RESEARCH_ENABLED==="true"&&Boolean(env.YOUTUBE_RESEARCH_API_KEY)},production,publishing,providers,budget,editorial};
+}
+
 async function generateScriptWithProviders(env, project, continuation = null) {
   const targetSeconds = Number(project.duration_seconds) || 45;
   const targetWords = Math.round(targetSeconds * 2.25);
@@ -1455,6 +1473,9 @@ async function handle(request, env) {
         });
       }
 
+      if(path==="/api/admin/command-center"&&method==="GET"){
+        return json({ok:true,...await commandCenterSnapshot(env)});
+      }
       if(path==="/api/admin/publishing/recover-status"&&method==="POST"){
         const queued=await recoverKnownPublishStatuses(env,Math.floor(Date.now()/1000));
         return json({ok:true,queued,status_only:true});
@@ -2876,7 +2897,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, calendarInput, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, calendarInput, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, commandCenterSnapshot };
 
 export default {
   async queue(batch, env) {
