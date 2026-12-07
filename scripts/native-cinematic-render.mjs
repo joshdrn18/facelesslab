@@ -1,0 +1,102 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, rm, writeFile, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+export const RENDER_PROFILE = 'native-cinematic-v1';
+export function allocateSceneFrames(weights, seconds, fps=30) {
+  if(!Array.isArray(weights)||!weights.length||weights.length>20||weights.some(w=>!Number.isFinite(w)||w<=0))throw Error('Invalid scene weights');
+  if(!Number.isFinite(seconds)||seconds<1||seconds>181||![24,30].includes(fps))throw Error('Invalid render duration or FPS');
+  const total=Math.round(seconds*fps);
+  if(total<weights.length)throw Error('Insufficient frames');
+  const sum=weights.reduce((a,b)=>a+b,0);
+  if(!Number.isFinite(sum))throw Error('Invalid total weight');
+  let cumulative=0,prev=0;
+  return weights.map((w,i)=>{
+    cumulative+=w;
+    const end=i===weights.length-1?total:Math.min(total-(weights.length-i-1),Math.max(prev+1,Math.round(total*cumulative/sum)));
+    const count=end-prev;prev=end;return count;
+  });
+}
+
+export function cameraFilter(width,height,fps,frames,index,mode='cinematic'){
+  if(![480,720,1080].includes(width)||!Number.isInteger(height)||height%2||height<width||![24,30].includes(fps)||!Number.isSafeInteger(frames)||frames<1||!Number.isSafeInteger(index)||index<0)throw Error('Invalid camera settings');
+  if(mode==='off')return 'scale='+width+':'+height+':force_original_aspect_ratio=increase,crop='+width+':'+height+',setsar=1,fps='+fps;
+  const strength={gentle:.055,cinematic:.10,dynamic:.15}[mode];
+  if(!strength)throw Error('Unsupported motion mode');
+  const p='min(1,max(0,on/'+Math.max(1,frames-1)+'))';
+  const ease='('+p+'*'+p+'*(3-2*'+p+'))';
+  const x='(iw-iw/zoom)',y='(ih-ih/zoom)';
+  const shot=index%4;
+  const z=shot===0?'1.04+'+strength+'*'+ease:shot===2?(1.04+strength)+'-'+strength+'*'+ease:String(1.08+strength*.35);
+  const cx=x+'*(0.5'+(shot===1?'-0.16*'+ease:shot===3?'+0.16*'+ease:'')+')';
+  const cy=y+'*(0.5'+(shot===1?'+0.07*'+ease:shot===3?'-0.07*'+ease:'')+')';
+  // Oversample the source before zoompan to reduce whole-pixel stepping.
+  return 'scale='+width*2+':'+height*2+':force_original_aspect_ratio=increase,crop='+width*2+':'+height*2+
+    ",zoompan=z='"+z+"':x='"+cx+"':y='"+cy+"':d="+frames+':s='+width+'x'+height+':fps='+fps+',setsar=1';
+}
+function assTime(seconds){
+  const ticks=Math.max(0,Math.round(seconds*100));
+  return Math.floor(ticks/360000)+':'+String(Math.floor(ticks/6000)%60).padStart(2,'0')+':'+String(Math.floor(ticks/100)%60).padStart(2,'0')+'.'+String(ticks%100).padStart(2,'0');
+}
+export function buildCaptionAss(cues,duration,width,height){
+  if(!Array.isArray(cues)||!cues.length||cues.length>500)throw Error('Invalid caption cues');
+  const font=Math.round(width*.053),margin=Math.round(height*.16);
+  const header='[Script Info]\nScriptType: v4.00+\nPlayResX: '+width+'\nPlayResY: '+height+'\nWrapStyle: 0\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,DejaVu Sans,'+font+',&H00FFFFFF,&H0000D7FF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,2,'+Math.round(width*.09)+','+Math.round(width*.09)+','+margin+',1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n';
+  const rows=cues.map(c=>{
+    const start=Math.max(0,Number(c.start)),end=Math.min(duration,Number(c.end));
+    if(!Number.isFinite(start)||!Number.isFinite(end)||end-start<.04)return null;
+    // Prevent ASS override or escape injection from arbitrary subtitle text.
+    const text=String(c.text||'').replace(/[{}\\]/g,' ').replace(/\r?\n/g,' ').replace(/\s+/g,' ').trim().slice(0,220);
+    if(!text)return null;
+    return 'Dialogue: 0,'+assTime(start)+','+assTime(end)+',Default,,0,0,0,,'+text;
+  }).filter(Boolean);
+  if(!rows.length)throw Error('No usable caption cues');
+  return header+rows.join('\n')+'\n';
+}
+function probe(path){
+  return JSON.parse(execFileSync('ffprobe',['-v','error','-show_streams','-show_format','-of','json',path],{encoding:'utf8',timeout:30000}));
+}
+function ffmpeg(args,cwd){
+  execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-nostdin','-y',...args],{cwd,timeout:180000,maxBuffer:2*1024*1024,stdio:['ignore','pipe','pipe']});
+}
+export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=720,fps=30,motion='cinematic'}){
+  if(!Array.isArray(scenes)||!scenes.length||scenes.length>20)throw Error('Invalid scenes');
+  if(![480,720,1080].includes(quality)||![24,30].includes(fps))throw Error('Unsupported render profile');
+  const width=quality,height=quality===480?854:quality===720?1280:1920;
+  const voice=resolve(voicePath),output=resolve(outputPath);
+  const images=scenes.map(s=>resolve(s.imagePath));
+  if(output===voice||images.includes(output))throw Error('Output must not overwrite input assets');
+  const voiceMeta=probe(voice);
+  const seconds=Number(voiceMeta.format?.duration);
+  if(!voiceMeta.streams?.some(s=>s.codec_type==='audio'))throw Error('Voice asset has no audio stream');
+  const frames=allocateSceneFrames(scenes.map(s=>Number(s.weight)),seconds,fps);
+  const work=await mkdtemp(join(tmpdir(),'faceless-native-'));
+  try{
+    const list=[];
+    for(let i=0;i<scenes.length;i++){
+      const image=images[i];
+      if((await stat(image)).size<=0)throw Error('Empty scene image '+(i+1));
+      const segment='scene-'+String(i).padStart(3,'0')+'.mp4';
+      const filter=cameraFilter(width,height,fps,frames[i],i,motion);
+      const args=['-threads','1'];
+      if(motion==='off')args.push('-loop','1','-framerate',String(fps));
+      args.push('-i',image,'-vf',filter,'-filter_threads','1','-frames:v',String(frames[i]),'-an','-c:v','libx264','-threads','2','-preset','fast','-crf','19','-pix_fmt','yuv420p','-r',String(fps),segment);
+      ffmpeg(args,work);
+      list.push("file '"+segment+"'");
+    }
+    await writeFile(join(work,'scenes.txt'),list.join('\n')+'\n');
+    const args=['-f','concat','-safe','0','-i','scenes.txt','-i',voice,'-map','0:v:0','-map','1:a:0'];
+    if(cues?.length){
+      await writeFile(join(work,'captions.ass'),buildCaptionAss(cues,seconds,width,height));
+      // Burn captions AFTER camera motion so subtitle positions stay stable.
+      args.push('-vf','ass=captions.ass','-filter_threads','1','-c:v','libx264','-threads','2','-preset','fast','-crf','20');
+    }else args.push('-c:v','copy');
+    args.push('-c:a','aac','-b:a','160k','-af','aresample=48000','-t',String(seconds),'-movflags','+faststart',output);
+    ffmpeg(args,work);
+    const rendered=probe(output),v=rendered.streams?.find(s=>s.codec_type==='video'),a=rendered.streams?.find(s=>s.codec_type==='audio');
+    if(!v||!a||v.width!==width||v.height!==height||v.codec_name!=='h264'||Math.abs(Number(rendered.format.duration)-seconds)>.15)throw Error('Native render validation failed');
+    ffmpeg(['-xerror','-i',output,'-f','null','-'],work);
+    return {profile:RENDER_PROFILE,width,height,fps,frames:frames.reduce((a,b)=>a+b,0),duration:Number(rendered.format.duration),bytes:(await stat(output)).size};
+  }finally{await rm(work,{recursive:true,force:true});}
+}
