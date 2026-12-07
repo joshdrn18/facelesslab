@@ -673,6 +673,25 @@ function performanceFeedback(videos){
  return {available:true,eligible_videos:entries.length,median_average_view_percentage:Number(baseline.toFixed(2)),videos:entries,experiments,limitations:"Descriptive comparison of reported top videos, not causal attribution. Average view percentage is not first-seconds retention or swipe rate; loops can exceed 100%. No automatic model training or strategy mutation."};
 }
 
+function learningWeeklyReport(rows,now=Date.now()){
+ const cutoff=Math.floor(now/1000)-7*86400;
+ const eligible=(Array.isArray(rows)?rows:[]).filter(r=>Number(r.observed_at)>=cutoff&&Number(r.observed_at)<=Math.floor(now/1000)&&Number(r.range_days)===28);
+ const sorted=eligible.sort((a,b)=>Number(b.observed_at)-Number(a.observed_at));
+ const first=sorted[0];let report=null;
+ try{report=first?JSON.parse(first.report_json):null;}catch{}
+ if(!first||report?.available!==true)return {available:false,reason:"No eligible saved 28-day watch report collected during the last seven days."};
+ return {available:true,observed_at:Number(first.observed_at),start_date:first.start_date,end_date:first.end_date,eligible_videos:report.eligible_videos,median_average_view_percentage:report.median_average_view_percentage,experiments:report.experiments||[],note:"Latest saved 28-day report collected this week; not a seven-day performance measurement or a causal comparison."};
+}
+async function saveLearningSnapshot(env,{userId,connectionId,days,startDate,endDate,report,now=Date.now()}){
+ if(report?.available!==true)return null;
+ const id=crypto.randomUUID(),observedAt=Math.floor(now/1000);
+ // Save once per channel and reporting window; preserve the first observation.
+ // Bounded history; manual collection only and no provider calls here.
+ const claim=await env.DB.prepare("INSERT INTO learning_snapshots(id,user_id,connection_id,range_days,start_date,end_date,report_json,observed_at) SELECT ?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM learning_snapshots WHERE user_id=?)<400 ON CONFLICT DO NOTHING").bind(id,userId,connectionId,days,startDate,endDate,JSON.stringify(report),observedAt,userId).run();
+ const saved=await env.DB.prepare("SELECT id,observed_at FROM learning_snapshots WHERE user_id=? AND connection_id=? AND range_days=? AND end_date=?").bind(userId,connectionId,days,endDate).first();
+ return saved?{id:saved.id,observed_at:saved.observed_at,created:Number(claim.meta?.changes||0)===1}:null;
+}
+
 async function generateScriptWithProviders(env, project, continuation = null) {
   const targetSeconds = Number(project.duration_seconds) || 45;
   const targetWords = Math.round(targetSeconds * 2.25);
@@ -1992,7 +2011,35 @@ async function handle(request, env) {
       return json({ok:true,editorial_only:true});
     }
 
-    if(path==="/api/publishing/youtube/analytics"&&method==="GET"){
+    if(path==="/api/content/learning"&&method==="GET"){
+      const connection=await env.DB.prepare("SELECT id FROM social_connections WHERE user_id=? AND platform='youtube' AND status='active' ORDER BY updated_at DESC LIMIT 1").bind(user.id).first();
+      if(!connection)return json({ok:false,error:"Connect YouTube before reviewing learning history."},409);
+      const rows=await env.DB.prepare("SELECT id,range_days,start_date,end_date,report_json,observed_at FROM learning_snapshots WHERE user_id=? AND connection_id=? ORDER BY observed_at DESC LIMIT 60").bind(user.id,connection.id).all();
+      const snapshots=(rows.results||[]).map(r=>({id:r.id,range_days:r.range_days,start_date:r.start_date,end_date:r.end_date,observed_at:r.observed_at,report:JSON.parse(r.report_json)}));
+      const experiments=await env.DB.prepare("SELECT e.id,e.snapshot_id,e.proposal_index,e.proposal_json,e.status,e.review_note,e.updated_at FROM learning_experiments e JOIN learning_snapshots s ON s.id=e.snapshot_id WHERE e.user_id=? AND s.user_id=? AND s.connection_id=? AND e.status<>'archived' ORDER BY e.updated_at DESC LIMIT 100").bind(user.id,user.id,connection.id).all();
+      return json({ok:true,snapshots,weekly:learningWeeklyReport(rows.results||[]),experiments:(experiments.results||[]).map(e=>({id:e.id,snapshot_id:e.snapshot_id,proposal_index:e.proposal_index,proposal:JSON.parse(e.proposal_json),status:e.status,review_note:e.review_note,updated_at:e.updated_at}))});
+    }
+    if(path==="/api/content/learning/experiments"&&method==="POST"){
+      const body=await request.json().catch(()=>null),snapshotId=String(body?.snapshot_id||""),index=Number(body?.proposal_index);
+      if(!/^[a-f0-9-]{36}$/i.test(snapshotId)||!Number.isInteger(index)||index<0||index>10)return json({ok:false,error:"Invalid experiment proposal."},400);
+      const snapshot=await env.DB.prepare("SELECT report_json FROM learning_snapshots WHERE id=? AND user_id=?").bind(snapshotId,user.id).first();
+      if(!snapshot)return json({ok:false,error:"Snapshot not found."},404);
+      const proposal=JSON.parse(snapshot.report_json).experiments?.[index];
+      if(!proposal)return json({ok:false,error:"Proposal not found."},404);
+      const claim=await env.DB.prepare("INSERT INTO learning_experiments(id,user_id,snapshot_id,proposal_index,proposal_json) SELECT ?,?,?,?,? WHERE (SELECT COUNT(*) FROM learning_experiments WHERE user_id=?)<200 ON CONFLICT DO NOTHING").bind(crypto.randomUUID(),user.id,snapshotId,index,JSON.stringify(proposal),user.id).run();
+      if(Number(claim.meta?.changes||0)!==1)return json({ok:false,error:"Experiment already saved or history limit reached."},409);
+      return json({ok:true,review_only:true},201);
+    }
+    const experimentMatch=path.match(/^\/api\/content\/learning\/experiments\/([a-f0-9-]{36})$/i);
+    if(experimentMatch&&method==="PATCH"){
+      const body=await request.json().catch(()=>null),action=body?.action,note=String(body?.note||"").trim();
+      if(!["review","archive"].includes(action)||note.length>1000||(action==="review"&&note.length<5))return json({ok:false,error:"Provide a review note or archive the experiment."},400);
+      const claim=await env.DB.prepare("UPDATE learning_experiments SET status=?,review_note=CASE WHEN ?='review' THEN ? ELSE review_note END,updated_at=unixepoch() WHERE id=? AND user_id=? AND status<>'archived'").bind(action==="review"?"reviewed":"archived",action,note,experimentMatch[1],user.id).run();
+      if(Number(claim.meta?.changes||0)!==1)return json({ok:false,error:"Experiment unavailable."},409);
+      return json({ok:true,review_only:true});
+    }
+    if((path==="/api/publishing/youtube/analytics"&&method==="GET")||(path==="/api/publishing/youtube/learning-snapshot"&&method==="POST")){
+      const saveSnapshot=method==="POST";
       const connection=await env.DB.prepare("SELECT * FROM social_connections WHERE user_id=? AND platform='youtube' AND status='active' ORDER BY updated_at DESC LIMIT 1").bind(user.id).first();
       if(!connection)return json({ok:false,error:"Connect your YouTube channel first."},409);
       const granted=String(connection.scopes||"").split(/\s+/);
@@ -2023,7 +2070,7 @@ async function handle(request, env) {
         const topVideos=top.map(v=>({video_id:String(v.video||""),title:titles[String(v.video||"")]||"YouTube video",views:observed(v.views),likes:observed(v.likes),comments:observed(v.comments),shares:observed(v.shares),subscribers_gained:observed(v.subscribersGained)}));
         // Optional watch-metric report. Failure must not hide existing analytics.
         let watchMetricsAvailable=false;
-        if(url.searchParams.get("learning")==="true"&&topIds.length){
+        if((saveSnapshot||url.searchParams.get("learning")==="true")&&topIds.length){
           try{
             const eligibleIds=topIds.filter(id=>/^[A-Za-z0-9_-]{11}$/.test(id)).slice(0,10);
             if(eligibleIds.length){
@@ -2041,7 +2088,9 @@ async function handle(request, env) {
           }catch{/* unavailable, never substitute estimated watch data */}
         }
 
-        return json({ok:true,source:"youtube_analytics_api",range,start_date:startDate,end_date:endDate,totals:{views,likes,comments,shares,subscribers_gained:n("subscribersGained"),engagement_rate:views?Number(((likes+comments+shares)/views*100).toFixed(2)):0},daily:dailyRows,top_videos:topVideos,content_intelligence:buildContentIntelligence(topVideos,dailyRows,endDate),performance_learning:watchMetricsAvailable?performanceFeedback(topVideos):{available:false,reason:"Watch metrics not requested or unavailable.",experiments:[]},checked_at:new Date().toISOString()});
+        const learning=watchMetricsAvailable?performanceFeedback(topVideos):{available:false,reason:"Watch metrics not requested or unavailable.",experiments:[]};
+        const snapshot=saveSnapshot?await saveLearningSnapshot(env,{userId:user.id,connectionId:connection.id,days,startDate,endDate,report:learning}):null;
+        return json({ok:true,source:"youtube_analytics_api",range,start_date:startDate,end_date:endDate,totals:{views,likes,comments,shares,subscribers_gained:n("subscribersGained"),engagement_rate:views?Number(((likes+comments+shares)/views*100).toFixed(2)):0},daily:dailyRows,top_videos:topVideos,content_intelligence:buildContentIntelligence(topVideos,dailyRows,endDate),performance_learning:learning,learning_snapshot:snapshot,checked_at:new Date().toISOString()});
       }catch(error){return json({ok:false,error:String(error?.message||error).slice(0,500),range,start_date:startDate,end_date:endDate},502);}
     }
     const connectMatch=path.match(new RegExp("^/api/publishing/connect/(youtube|tiktok)$"));
@@ -2932,7 +2981,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, calendarInput, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, commandCenterSnapshot, performanceFeedback };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, calendarInput, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot };
 
 export default {
   async queue(batch, env) {
