@@ -1,0 +1,56 @@
+name: FacelessLab RC1 Live Smoke
+on:
+  push:
+    branches: ['upgrade/phase-1-safety']
+    paths: ['.github/workflows/release-live-smoke.yml']
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify deployed API, database and admin authorization
+        env:
+          FACELESSLAB_EMAIL: ${{ secrets.FACELESSLAB_EMAIL }}
+          FACELESSLAB_PASSWORD: ${{ secrets.FACELESSLAB_PASSWORD }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync } from 'node:fs';
+          const base='https://facelesslab-api.joshdrn18.workers.dev';
+          let token=null;
+          const api=async(path,method='GET',body,auth=true)=>{
+            const r=await fetch(base+path,{method,headers:{'content-type':'application/json',origin:'https://facelesslab.pages.dev',...(auth&&token?{authorization:'Bearer '+token}:{})},...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(30000)});
+            const d=method==='OPTIONS'?null:await r.json().catch(()=>null);
+            return {status:r.status,d,headers:r.headers};
+          };
+          const expect=(v,m)=>{if(!v)throw Error(m);};
+          const results=[];
+          try{
+            const h=await api('/health','GET',undefined,false);
+            expect(h.status===200&&h.d?.ok===true&&h.d.checks?.database&&h.d.checks?.storage&&h.d.checks?.queue,'Health failed');
+            results.push('Health: PASS');
+            const denied=await api('/api/admin/command-center','GET',undefined,false);
+            expect(denied.status===401,'Anonymous admin guard failed');
+            results.push('Anonymous guard: PASS');
+            const login=await api('/api/auth/login','POST',{email:process.env.FACELESSLAB_EMAIL,password:process.env.FACELESSLAB_PASSWORD});
+            token=login.d?.token;
+            expect(login.status===200&&token,'Login failed');
+            const checks=['/api/admin/publishing/health','/api/admin/command-center','/api/admin/ai-providers','/api/content/backlog','/api/publishing/channel-summary','/api/projects','/api/content/learning'];
+            for(const path of checks){
+              const r=await api(path);
+              expect(r.status===200&&r.d?.ok===true,path+' failed: HTTP '+r.status);
+              if(path.endsWith('/health'))expect(r.d.paused===true&&r.d.pilot_deadline_protection===true,'Publishing hold or deadline guard missing');
+              if(path.endsWith('/command-center'))expect(['production','publishing','providers','budget','editorial'].every(k=>r.d[k]?.available===true),'Command center section unavailable');
+              results.push(path+': PASS');
+            }
+            const p=await api('/api/content/backlog','OPTIONS',undefined,false);
+            expect(p.status===204&&p.headers.get('access-control-allow-methods')?.includes('PATCH'),'CORS PATCH missing');
+            results.push('CORS PATCH: PASS');
+            console.log(results.join('\n'));
+            appendFileSync(process.env.GITHUB_STEP_SUMMARY,'### RC1 live read-only verification\n'+results.join('\n')+'\n');
+          }finally{if(token)await api('/api/auth/logout','POST',{}).catch(()=>{});}
+          NODE
