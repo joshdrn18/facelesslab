@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { inspectSceneSimilarity } from './scene-similarity.mjs';
 import { validatedCueWords,speechAlignedWeights } from './speech-timeline.mjs';
 
-export const RENDER_PROFILE = 'native-cinematic-v7';
+export const RENDER_PROFILE = 'native-cinematic-v8';
 // Resolve a bounded camera vocabulary from the storyboard, never raw filter text.
 export function sceneDirection(scene,index){
  const hint=String(scene?.camera_direction||'').toLowerCase().trim();
@@ -56,7 +56,7 @@ export function allocateSceneFrames(weights, seconds, fps=30) {
 export function cameraFilter(width,height,fps,frames,index,mode='cinematic',direction=null){
   if(![480,720,1080].includes(width)||!Number.isInteger(height)||height%2||height<width||![24,30].includes(fps)||!Number.isSafeInteger(frames)||frames<1||!Number.isSafeInteger(index)||index<0)throw Error('Invalid camera settings');
   if(mode==='off'||direction==='hold')return 'scale='+width+':'+height+':force_original_aspect_ratio=increase,crop='+width+':'+height+',setsar=1,fps='+fps;
-  const strength={gentle:.055,cinematic:.10,dynamic:.15}[mode];
+  const strength={gentle:.035,cinematic:.065,dynamic:.10}[mode];
   if(!strength)throw Error('Unsupported motion mode');
   const p='min(1,max(0,on/'+Math.max(1,frames-1)+'))';
   const ease='('+p+'*'+p+'*(3-2*'+p+'))';
@@ -65,8 +65,10 @@ export function cameraFilter(width,height,fps,frames,index,mode='cinematic',dire
   const z=shot===0?'1.04+'+strength+'*'+ease:shot===2?(1.04+strength)+'-'+strength+'*'+ease:String(1.08+strength*.35);
   const cx=x+'*(0.5'+(shot===1?'-0.16*'+ease:shot===3?'+0.16*'+ease:'')+')';
   const cy=y+'*(0.5'+(shot===1?'+0.07*'+ease:shot===3?'-0.07*'+ease:'')+')';
-  // Oversample the source before zoompan to reduce whole-pixel stepping.
-  return 'scale='+width*2+':'+height*2+':force_original_aspect_ratio=increase,crop='+width*2+':'+height*2+
+  // Oversample the working canvas and use full chroma sampling before motion.
+  // This reduces visible integer crop and chroma-grid stepping without interpolating adjacent scenes.
+  const factor=width===1080?3:4,sw=width*factor,sh=height*factor;
+  return 'scale='+sw+':'+sh+':force_original_aspect_ratio=increase:flags=bicubic,crop='+sw+':'+sh+',format=yuv444p'+
     ",zoompan=z='"+z+"':x='"+cx+"':y='"+cy+"':d="+frames+':s='+width+'x'+height+':fps='+fps+',setsar=1';
 }
 function assTime(seconds){
