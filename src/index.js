@@ -454,6 +454,48 @@ function inspectScriptQuality(script,project={},continuation=null){
   return {version:SCRIPT_QUALITY_VERSION,passed:errors.length===0,errors,warnings,metrics:{word_count:words.length,scene_count:scenes.length,scene_seconds:Math.round(duration*100)/100,words_per_second:Math.round(wps*100)/100}};
 }
 
+const VISUAL_DIRECTION_VERSION="visual-director-v5";
+function visualBrief({project,script,scene,sceneIndex,continuation,previousScene}){
+ const clean=(v,n)=>String(v||"").replace(/\s+/g," ").trim().slice(0,n);
+ const anime=String(project?.style||"").toLowerCase()==="anime";
+ const words=normalizedWords(String(scene?.voiceover||"")+" "+String(scene?.visual_prompt||"")).join(" ");
+ const sceneCharacters=(Array.isArray(script?.characters)?script.characters:[]).filter(c=>{
+  const name=normalizedWords(c?.name).join(" ");
+  return name&&(" "+words+" ").includes(" "+name+" ");
+ }).slice(0,5);
+ const cast=sceneCharacters.map(c=>clean(c.name,40)+": "+clean(c.visual_identity,105)+", outfit "+clean(c.signature_outfit,65)+", features "+clean(c.distinctive_features,45)).join("; ");
+ const visual=clean(scene?.visual_prompt,380),moment=clean(scene?.voiceover,180);
+ const shotHint=/\b(wide shot|establishing shot|panorama|aerial)\b/i.test(visual)?"Wide establishing shot":/\b(close.up|macro)\b/i.test(visual)?"Intimate close-up":/\b(tracking|chase|running)\b/i.test(visual)?"Dynamic medium tracking shot": ["Wide establishing shot","Medium action shot","Close-up detail","Low-angle shot","Over-the-shoulder","Wide consequence shot","Emotional final shot"][Math.max(0,sceneIndex)%7];
+ const style=anime?"Premium original 2D anime film still, expressive cel shading, painted environment, consistent linework and palette.":"Cinematic photorealistic film still, natural anatomy, motivated lighting, coherent lens and color grade.";
+ const mandatory="Vertical 9:16. One location, one clear focal action, one instant. Keep recurring faces, hair, wardrobe and accessories unchanged. No extra characters, repeated composition, collage, panels, text, logos, watermarks or malformed anatomy.";
+ const parts=[style,mandatory,"Visual brief: "+visual,"Narrated action: "+moment,"Camera: "+shotHint+". Layered depth and a readable silhouette; leave lower frame clear for captions."];
+ let prompt=parts.join(" ");
+ const append=(label,value,max)=>{
+  const remaining=1700-prompt.length-label.length-2;
+  if(remaining>0&&value)prompt+=" "+label+clean(value,Math.min(max,remaining))+".";
+ };
+ append("Cast lock: ",cast,420);
+ if(sceneIndex===0&&continuation)append("Previous ending: ",continuation.ending_state||continuation.previous_ending_visual_prompt,170);
+ append("Character bible: ",script?.character_bible||continuation?.character_bible,200);
+ append("Previous action (do not repeat): ",previousScene?.voiceover,100);
+ const continuityPrompt=prompt+" Reference: retain character identity and art direction; change pose, framing and action. Never copy the reference composition.";
+ return {prompt,continuityPrompt,sceneCharacters,version:VISUAL_DIRECTION_VERSION,shotHint};
+}
+function imageMime(bytes){
+ if(!bytes||bytes.byteLength<32||bytes.byteLength>8*1024*1024)return null;
+ if([137,80,78,71,13,10,26,10].every((v,i)=>bytes[i]===v)&&String.fromCharCode(...bytes.slice(12,16))==="IHDR"){
+  const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+  if(view.getUint32(16)>0&&view.getUint32(20)>0&&view.getUint32(16)<=8192&&view.getUint32(20)<=8192)return "image/png";
+ }
+ if(bytes[0]===255&&bytes[1]===216&&bytes[2]===255&&bytes[bytes.length-2]===255&&bytes[bytes.length-1]===217)return "image/jpeg";
+ if(String.fromCharCode(...bytes.slice(0,4))==="RIFF"&&String.fromCharCode(...bytes.slice(8,12))==="WEBP")return "image/webp";
+ return null;
+}
+async function imageFingerprint(bytes){
+ const digest=await crypto.subtle.digest("SHA-256",bytes);
+ return Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("");
+}
+
 async function generateScriptWithProviders(env, project, continuation = null) {
   const targetSeconds = Number(project.duration_seconds) || 45;
   const targetWords = Math.round(targetSeconds * 2.25);
@@ -2063,51 +2105,8 @@ async function handle(request, env) {
       const nextScene=sceneIndex<scenes.length-1?scenes[sceneIndex+1]:null;
       const visualPrompt=String(scene.visual_prompt||"").trim();
       if(!visualPrompt)return json({ok:false,error:"This scene has no visual prompt."},422);
-      const clean=(value,max=260)=>String(value||"").replace(/\\s+/g," ").trim().slice(0,max);
-      const animeMode=String(project.style||"").toLowerCase()==="anime";
       const continuation=project.continuity_json?JSON.parse(project.continuity_json):null;
-      const characterBible=clean(script.character_bible||continuation?.character_bible,680);
-       const sceneText=(String(scene.voiceover||"")+" "+String(scene.visual_prompt||"")).toLowerCase();
-       const sceneCharacters=(Array.isArray(script.characters)?script.characters:[]).filter(c=>c&&typeof c==="object"&&c.name&&sceneText.includes(String(c.name).toLowerCase()));
-       const sceneCharacterLock=sceneCharacters.map(c=>"CHARACTER "+clean(c.name,70)+": "+clean(c.visual_identity,240)+". Outfit: "+clean(c.signature_outfit,130)+". Features: "+clean(c.distinctive_features,100)+".").join(" ");
-      const shotDirections=[
-        "ESTABLISHING WIDE SHOT: reveal the location and scale; subject small within a richly detailed environment.",
-        "MEDIUM ACTION SHOT: bring the main subject closer; capture a decisive physical action with a clear focal point.",
-        "INTIMATE CLOSE-UP: emphasize a meaningful expression, object or tactile detail; shallow depth of field.",
-        "LOW-ANGLE DYNAMIC SHOT: give the key subject presence; use strong foreground depth and directional movement.",
-        "OVER-THE-SHOULDER OR POV SHOT: place the viewer inside the moment; reveal what the subject is seeing.",
-        "ATMOSPHERIC WIDE SHOT: show consequences or a change in the environment; use layered foreground, middle ground and background.",
-        "EMOTIONAL FINAL SHOT: create a memorable visual payoff that resolves this scene without adding unrelated objects."
-      ];
-      const shotDirection=shotDirections[(sceneIndex>=0?sceneIndex:0)%shotDirections.length];
-      const prompt=[
-        animeMode
-          ? "Premium Japanese 2D anime film frame, hand-drawn look, expressive characters, clean linework, cinematic cel shading, richly painted background, atmospheric lighting, consistent character design, vertical 9:16. Not photorealistic or 3D."
-          : "High-end cinematic photorealistic film still, believable natural anatomy, physically plausible environment, rich production design, motivated dramatic lighting, vertical 9:16.",
-        "STORY: "+clean(project.topic,120)+". TITLE: "+clean(script.title,60)+".",
-        characterBible
-          ? "CHARACTER IDENTITY LOCK — use this character bible as the source of truth in EVERY episode and scene; do not redesign or reinterpret established characters: "+characterBible+". Preserve each named character's face shape, eye design, hair color and cut, age appearance, body proportions, signature clothing and accessories. Keep the same identity even when pose, expression, camera angle or lighting changes. If a character is not in this scene, do not add them."
-          : "",
-        animeMode&&continuation?.previous_ending_visual_prompt
-          ? "PREVIOUS EPISODE VISUAL REFERENCE CONTEXT: "+clean(continuation.previous_ending_visual_prompt,220)+". Keep the same anime world, linework, palette and character design."
-          : "",
-        "INDIVIDUAL CHARACTER PROFILE LOCK — do not merge or swap designs: "+clean(sceneCharacterLock,650),
-        "EXACT MOMENT TO ILLUSTRATE: "+clean(scene.voiceover,240),
-        "DIRECTOR'S VISUAL BRIEF: "+clean(visualPrompt,480),
-        "SHOT DESIGN: "+shotDirection,
-        "COMPOSITION: One instantly readable focal subject. Strong foreground, middle-ground and background separation. Intentional negative space. Subject placement and silhouette must read clearly on a phone screen. Show the described action at its most visually informative instant.",
-        "CAMERA AND LIGHT: Use a deliberate cinematic camera distance and angle, natural perspective, controlled depth of field, motivated key light, subtle rim light where appropriate, and a coherent color grade. Avoid flat centered passport-like framing.",
-        animeMode
-          ? "Maintain the same anime character identity, face shape, eye design, hairstyle, colors and outfit. Keep linework, cel shading and background painting consistent. Do not invent alternate costumes, change hair or eye colors, age the character, or replace established characters with lookalikes."
-          : "Maintain recurring character identity, age appearance, wardrobe, era, location logic, lens language and color grade. Keep anatomy, hands, objects and architecture plausible.",
-        previousScene?"PREVIOUS BEAT (continuity only): "+clean(previousScene.voiceover,90)+". Advance the story; do not repeat its action, pose or composition.":"OPENING BEAT: establish the story world with a strong visual question.",
-        continuation&&sceneIndex===0?"SERIES CONTINUATION: Start from the previous episode's exact ending state. Previous action: "+clean(continuation.ending_state||continuation.previous_ending_voiceover,180)+". Previous shot: "+clean(continuation.previous_ending_visual_prompt,220)+". Preserve identity and world continuity.":"",
-        nextScene?"NEXT BEAT (context only): "+clean(nextScene.voiceover,90)+". Foreshadow subtly without depicting a later event.":"FINAL BEAT: deliver a clear visual payoff that supports the narration.",
-        "STRICT: one location, one camera frame, one primary action and one instant in time. Do not depict events absent from the narration. No collage, montage, grid, split screen, panels, poster, infographic, UI, text, captions, subtitles, logos, borders or watermark. Avoid generic stock-photo posing, repeated compositions, extra limbs, malformed hands, duplicate subjects and visual clutter."
-      ].filter(Boolean).join(" ").slice(0,1700);
-      // Keep every Workers AI prompt below the provider's 2,048-character limit,
-      // including the extra continuity instructions used by image-to-image.
-      const continuityPrompt=(prompt+" Use the reference image to preserve the exact character identity, face, hairstyle, clothing, art direction and color palette. Change pose, camera framing and background action for this scene; do not repeat the previous composition.").slice(0,2048);
+      const {prompt,continuityPrompt,sceneCharacters,version:visualDirectionVersion,shotHint}=visualBrief({project,script,scene,sceneIndex,continuation,previousScene});
       let referenceObjectKey=null,referenceSource=null;
       // Prefer one stable series character-reference frame across all scenes and episodes.
       if(continuation?.character_reference_object_key||continuation?.reference_image_object_key){
@@ -2133,6 +2132,7 @@ async function handle(request, env) {
         referenceSource="individual_character_reference";
         selectedCharacterReferenceId=sceneCharacters[0].id;
       }
+      if(referenceObjectKey&&!String(referenceObjectKey).startsWith("users/"+user.id+"/projects/"))return json({ok:false,error:"Invalid visual reference ownership."},403);
       const generationId=crypto.randomUUID();
       const preferredModel=referenceObjectKey?"@cf/runwayml/stable-diffusion-v1-5-img2img":"@cf/black-forest-labs/flux-1-schnell";
       await env.DB.prepare("INSERT INTO generations (id,project_id,user_id,stage,status,input_json) VALUES (?,?,?,'visuals','processing',?)").bind(generationId,projectId,user.id,JSON.stringify({model:preferredModel,scene_number:sceneNumber,prompt,reference_object_key:referenceObjectKey,reference_source:referenceSource})).run();
@@ -2163,19 +2163,24 @@ async function handle(request, env) {
             });
             bytes=await readImageResult(result);
           }catch(referenceError){
-            if(isAIQuotaStop(referenceError))throw referenceError;
+            if(isAIQuotaStop(referenceError)||[401,402,403,429].includes(Number(referenceError?.status))||/8007|safety filter|nsfw|billing|quota|rate limit/i.test(String(referenceError?.message||"")))throw referenceError;
             continuityFallback=String(referenceError.message||referenceError).slice(0,240);
             const fallbackResult=await runTrackedAI(env,{user_id:user.id,project_id:projectId,generation_id:generationId,stage:"visuals",input_characters:prompt.length},"@cf/black-forest-labs/flux-1-schnell",{prompt,steps:4});
             bytes=await readImageResult(fallbackResult);actualModel="@cf/black-forest-labs/flux-1-schnell";continuityMode="text-fallback";
           }
         }else{const result=await runTrackedAI(env,{user_id:user.id,project_id:projectId,generation_id:generationId,stage:"visuals",input_characters:prompt.length},"@cf/black-forest-labs/flux-1-schnell",{prompt,steps:4});bytes=await readImageResult(result);}
-        if(!bytes?.byteLength)throw new Error("Image model returned an empty image.");
-        const objectKey="users/"+user.id+"/projects/"+projectId+"/visuals/"+generationId+".png";
-        await env.MEDIA.put(objectKey,bytes,{httpMetadata:{contentType:"image/png",cacheControl:"private, max-age=3600"},customMetadata:{userId:user.id,projectId,generationId,sceneNumber:String(sceneNumber),continuityMode}});
+        const mimeType=imageMime(bytes);
+        if(!mimeType)throw new Error("Image model returned an unsupported, malformed or oversized image.");
+        const contentHash=await imageFingerprint(bytes);
+        const duplicate=await env.DB.prepare("SELECT id FROM generations WHERE project_id=? AND user_id=? AND stage='visuals' AND status='completed' AND json_extract(output_json,'$.scene_number')<>? AND json_extract(output_json,'$.content_sha256')=? LIMIT 1").bind(projectId,user.id,sceneNumber,contentHash).first();
+        if(duplicate)throw new Error("Generated image duplicates another scene; no duplicate asset saved.");
+        const extension=mimeType==="image/png"?"png":mimeType==="image/jpeg"?"jpg":"webp";
+        const objectKey="users/"+user.id+"/projects/"+projectId+"/visuals/"+generationId+"."+extension;
+        await env.MEDIA.put(objectKey,bytes,{httpMetadata:{contentType:mimeType,cacheControl:"private, max-age=3600"},customMetadata:{userId:user.id,projectId,generationId,sceneNumber:String(sceneNumber),continuityMode,contentHash}});
         // Scene one becomes the persistent character-reference frame. Reuse it instead of
         // generating an extra portrait, keeping image-generation cost and storage low.
         const characterReferenceObjectKey=referenceObjectKey||objectKey;
-        const output={object_key:objectKey,mime_type:"image/png",bytes:bytes.byteLength,provider:"cloudflare-workers-ai",model:actualModel,scene_number:sceneNumber,prompt,continuity_mode:continuityMode,reference_source:referenceSource,reference_object_key:referenceObjectKey,reference_strength:referenceStrength,character_reference_object_key:characterReferenceObjectKey,character_reference_source:referenceSource==="individual_character_reference"?"individual_character_reference":referenceObjectKey?"reused_existing_anchor":"scene_1_anchor",character_reference_id:selectedCharacterReferenceId,continuity_fallback_error:continuityFallback};
+        const output={object_key:objectKey,mime_type:mimeType,bytes:bytes.byteLength,content_sha256:contentHash,visual_direction_version:visualDirectionVersion,camera_hint:shotHint,character_ids:sceneCharacters.map(c=>c.id).filter(Boolean),provider:"cloudflare-workers-ai",model:actualModel,scene_number:sceneNumber,prompt,continuity_mode:continuityMode,reference_source:referenceSource,reference_object_key:referenceObjectKey,reference_strength:referenceStrength,character_reference_object_key:characterReferenceObjectKey,character_reference_source:referenceSource==="individual_character_reference"?"individual_character_reference":referenceObjectKey?"reused_existing_anchor":"scene_1_anchor",character_reference_id:selectedCharacterReferenceId,continuity_fallback_error:continuityFallback};
         await env.DB.prepare("UPDATE generations SET status='completed',output_json=?,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(JSON.stringify(output),generationId,user.id).run();
         return json({ok:true,generation_id:generationId,visual:{generation_id:generationId,...output}},201);      }catch(error){
         await env.DB.prepare("UPDATE generations SET status='failed',error_message=?,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(String(error.message||error).slice(0,500),generationId,user.id).run();
@@ -2610,7 +2615,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, imageMime, imageFingerprint };
 
 export default {
   async queue(batch, env) {
