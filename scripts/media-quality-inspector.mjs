@@ -1,0 +1,63 @@
+import { execFileSync, spawnSync } from 'node:child_process';
+
+export const QUALITY_PROFILE='media-qc-v1';
+const thresholds=Object.freeze({blackMinSeconds:.6,silenceMinSeconds:1.5,freezeMinSeconds:2.5,blackPixelThreshold:.10,blackRatio:.98,silenceDb:-45,blackFailRatio:.25,silenceFailRatio:.40});
+function number(value){const n=Number(value);return Number.isFinite(n)?n:null;}
+function normalizeIntervals(ranges,duration){
+ const sorted=ranges.map(([a,b])=>[Math.max(0,Math.min(duration,a)),Math.max(0,Math.min(duration,b))]).filter(([a,b])=>b>a).sort((a,b)=>a[0]-b[0]);
+ const merged=[];
+ for(const range of sorted){const last=merged.at(-1);if(last&&range[0]<=last[1]+.001)last[1]=Math.max(last[1],range[1]);else merged.push(range);}
+ const seconds=merged.reduce((sum,[a,b])=>sum+b-a,0),longest=Math.max(0,...merged.map(([a,b])=>b-a));
+ return {count:merged.length,seconds:Number(seconds.toFixed(3)),longest:Number(longest.toFixed(3)),ratio:Number((seconds/duration).toFixed(4))};
+}
+export function inspectScanLog(log,duration){
+ if(!Number.isFinite(duration)||duration<=0)throw Error('Invalid media scan duration');
+ const buckets={black:[],silence:[],freeze:[]};
+ const open={black:null,silence:null,freeze:null};
+ for(const line of String(log).split(/\r?\n/)){
+  for(const [kind,prefix] of [['black','black'],['silence','silence'],['freeze','freeze']]){
+   const start=line.match(new RegExp('\\b'+prefix+'_start:\\s*(-?\\d+(?:\\.\\d+)?(?:e[+-]?\\d+)?)','i'));
+   const end=line.match(new RegExp('\\b'+prefix+'_end:\\s*(-?\\d+(?:\\.\\d+)?(?:e[+-]?\\d+)?)','i'));
+   if(start){const n=number(start[1]);if(n!==null)open[kind]=n;}
+   if(end){const n=number(end[1]);if(n!==null&&open[kind]!==null){buckets[kind].push([open[kind],n]);open[kind]=null;}}
+  }
+ }
+ for(const kind of Object.keys(buckets))if(open[kind]!==null)buckets[kind].push([open[kind],duration]);
+ return Object.fromEntries(Object.entries(buckets).map(([kind,ranges])=>[kind,normalizeIntervals(ranges,duration)]));
+}
+export function evaluateMediaQuality({duration,video,audio,format,scan,expected}){
+ const errors=[],warnings=[];
+ if(!video||!audio)errors.push('MISSING_VIDEO_OR_AUDIO');
+ if(video&&(video.width!==expected.width||video.height!==expected.height))errors.push('RESOLUTION_MISMATCH');
+ if(video?.codec_name!=='h264'||video?.pix_fmt!=='yuv420p')errors.push('VIDEO_CODEC_OR_PIXEL_FORMAT');
+ if(audio?.codec_name!=='aac')errors.push('AUDIO_CODEC');
+ const fpsParts=String(video?.avg_frame_rate||'').split('/').map(Number);
+ const fps=fpsParts.length===2&&fpsParts[1]>0?fpsParts[0]/fpsParts[1]:0;
+ if(!Number.isFinite(fps)||Math.abs(fps-expected.fps)>.05)errors.push('FRAME_RATE_MISMATCH');
+ const vd=number(video?.duration),ad=number(audio?.duration);
+ if(vd===null||ad===null||vd<=0||ad<=0||Math.abs(vd-ad)>.25||Math.abs(vd-duration)>.25||Math.abs(ad-duration)>.25)errors.push('AUDIO_VIDEO_DURATION_MISMATCH');
+ const size=number(format?.size);
+ if(size===null||size<1000||size>85*1024*1024)errors.push('INVALID_MEDIA_SIZE');
+ if(!scan||!['black','silence','freeze'].every(k=>Number.isFinite(scan[k]?.ratio)&&Number.isFinite(scan[k]?.longest)))errors.push('SCAN_RESULT_UNAVAILABLE');
+ else{
+  if(scan.black.ratio>=thresholds.blackFailRatio||scan.black.longest>=3)errors.push('EXCESSIVE_BLACK_FRAMES');
+  else if(scan.black.count)warnings.push('BLACK_SEGMENTS');
+  if(scan.silence.ratio>=thresholds.silenceFailRatio||scan.silence.longest>=6)errors.push('EXCESSIVE_AUDIO_SILENCE');
+  else if(scan.silence.count)warnings.push('AUDIO_PAUSES');
+  // Still-image storytelling can legitimately contain static shots.
+  if(scan.freeze.count)warnings.push('STATIC_OR_FROZEN_SEGMENTS');
+ }
+ return {profile:QUALITY_PROFILE,passed:errors.length===0,errors,warnings,metrics:{duration,fps,size,...scan}};
+}
+export function inspectMedia(path,{width=720,height=1280,fps=30}={}){
+ const data=JSON.parse(execFileSync('ffprobe',['-v','error','-show_streams','-show_format','-of','json',path],{encoding:'utf8',timeout:30000,maxBuffer:1024*1024}));
+ const video=data.streams?.find(s=>s.codec_type==='video'),audio=data.streams?.find(s=>s.codec_type==='audio');
+ const duration=number(data.format?.duration);
+ if(duration===null||duration<1||duration>181)throw Error('Media QC: invalid duration');
+ if(!video||!audio)return evaluateMediaQuality({duration,video,audio,format:data.format,scan:null,expected:{width,height,fps}});
+ const filters='blackdetect=d='+thresholds.blackMinSeconds+':pic_th='+thresholds.blackRatio+':pix_th='+thresholds.blackPixelThreshold+',freezedetect=n=-60dB:d='+thresholds.freezeMinSeconds;
+ const result=spawnSync('ffmpeg',['-hide_banner','-nostdin','-loglevel','info','-nostats','-xerror','-i',path,'-map','0:v:0','-map','0:a:0','-filter_threads','1','-vf',filters,'-af','silencedetect=n='+thresholds.silenceDb+'dB:d='+thresholds.silenceMinSeconds,'-f','null','-'],{encoding:'utf8',timeout:180000,maxBuffer:4*1024*1024,stdio:['ignore','ignore','pipe']});
+ if(result.error||result.status!==0)throw Error('Media QC: full decode or signal scan failed');
+ const scan=inspectScanLog(result.stderr,duration);
+ return evaluateMediaQuality({duration,video,audio,format:data.format,scan,expected:{width,height,fps}});
+}
