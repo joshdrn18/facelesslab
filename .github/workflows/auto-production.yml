@@ -5,9 +5,10 @@ on:
     branches: [main]
     paths: ['.github/workflows/auto-production.yml']
   schedule:
-    # Start production an hour before the 12:00 and 20:00 WIB publish targets; audit includes account subscription plans, all-account resource usage and fresh R2 snapshots.
-    - cron: '0 4 * * *'
-    - cron: '0 12 * * *'
+    # Start 77 minutes before the existing 12:00/20:00 WIB publish targets.
+    # Avoid the top-of-hour scheduling burst; keep the 90-minute authorization window.
+    - cron: '43 3 * * *'
+    - cron: '43 11 * * *'
 permissions:
   contents: read
 concurrency:
@@ -34,18 +35,22 @@ jobs:
         run: |
           node --input-type=module <<'NODE'
           import { appendFileSync } from 'node:fs';
-          let proceed = true;
+          let proceed = true, slot = '';
           if (process.env.EVENT === 'schedule' && process.env.PAUSED !== 'true') {
-            const hours = {'0 4 * * *': 5, '0 12 * * *': 13};
-            const hour = hours[process.env.SCHEDULE];
-            if (hour === undefined) throw Error('Unrecognized authorized publishing schedule');
+            const slots = {'43 3 * * *': '12', '43 11 * * *': '20'};
+            slot = slots[process.env.SCHEDULE];
+            if (!slot) throw Error('Unrecognized authorized publishing schedule');
             const target = new Date();
-            target.setUTCHours(hour, 0, 0, 0);
+            target.setUTCHours(Number(slot) - 7, 0, 0, 0);
             const remainingMs = target.getTime() - Date.now();
-            proceed = remainingMs >= 120000 && remainingMs <= 90 * 60000;
-            if (!proceed) console.log('::notice::Production skipped: authorized publishing window missed; target=' + target.toISOString() + '. No upload queued.');
+            // Reserve time for setup and rendering, in addition to final upload safety.
+            proceed = remainingMs >= 20 * 60000 && remainingMs <= 90 * 60000;
+            const status = proceed ? 'Eligible' : 'Skipped: insufficient production runway or outside authorized window';
+            const summary = status + ' | target=' + target.toISOString() + ' | remaining minutes=' + Math.floor(remainingMs / 60000);
+            console.log('::notice::' + summary);
+            appendFileSync(process.env.GITHUB_STEP_SUMMARY, '### Publishing window\n' + summary + '\n');
           }
-          appendFileSync(process.env.GITHUB_OUTPUT, 'proceed=' + proceed + '\n');
+          appendFileSync(process.env.GITHUB_OUTPUT, 'proceed=' + proceed + '\nslot=' + slot + '\n');
           NODE
       - name: Validate configuration
         if: steps.window.outputs.proceed == 'true'
@@ -87,8 +92,10 @@ jobs:
         run: |
           npm install --no-save --no-package-lock playwright@1.51.1
           npx playwright install --with-deps chromium
-          sudo apt-get update -q
-          sudo apt-get install -y ffmpeg
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update -q
+            sudo apt-get install -y ffmpeg
+          fi
           command -v ffprobe
           command -v ffmpeg
       - name: Install audit dependency
@@ -102,5 +109,5 @@ jobs:
           FACELESSLAB_MODE: ${{ github.event_name == 'schedule' && vars.FACELESSLAB_PAUSE != 'true' && 'public' || (github.event_name == 'workflow_dispatch' && 'render-only' || 'budget-audit') }}
           # Owner-authorized Part 21 pilot. Live budget checks remain mandatory; no new AI.
           FACELESSLAB_PILOT_ONLY: 'true'
-          FACELESSLAB_PUBLISH_SLOT: ${{ github.event.schedule == '0 4 * * *' && '12' || github.event.schedule == '0 12 * * *' && '20' || '' }}
+          FACELESSLAB_PUBLISH_SLOT: ${{ steps.window.outputs.slot }}
         run: node scripts/auto-produce.mjs
