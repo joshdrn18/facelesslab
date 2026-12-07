@@ -1103,6 +1103,18 @@ textarea{line-height:1.65}
      </details>
      <p class="youtube-analytics-note" id="youtubeAnalyticsUpdated">Analytics data can be delayed by YouTube. This panel uses real API data and never fills missing metrics with estimates.</p>
     </section>
+    <section class="content-card" id="editorialBacklogPanel" style="margin-top:14px">
+      <div class="content-label">EDITORIAL PLANNING · WIB</div><h3>Content backlog & calendar</h3>
+      <p class="muted">Draft ideas and reserve editorial slots only. Nothing here generates AI assets or schedules uploads.</p>
+      <form id="editorialForm" style="display:grid;gap:10px;margin:12px 0">
+       <label class="field" for="editorialTopic">Topic</label><input id="editorialTopic" minlength="5" maxlength="200" required placeholder="Original episode or factual topic">
+       <label class="field" for="editorialStyle">Style</label><select id="editorialStyle"><option value="anime">Anime storytelling</option><option value="storytelling">Documentary storytelling</option></select>
+       <button class="secondary" type="submit">Review topic &amp; hook ideas</button>
+      </form>
+      <div id="editorialPreview"></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0"><label>Editorial date <input type="date" id="editorialDate"></label><label>WIB slot <select id="editorialSlot"><option value="12">12:00</option><option value="20">20:00</option></select></label><button class="secondary" id="editorialRefresh" type="button">Refresh backlog</button></div>
+      <p class="muted" id="editorialNotice" role="status" aria-live="polite"></p><div id="editorialItems"></div>
+    </section>
     <section class="content-card" id="productionSchedulerPanel" style="margin-top:14px">
   <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap"><div><span class="content-label">AUTOMATED CONTENT PIPELINE</span><h3 style="margin:7px 0">Production scheduler</h3><p class="muted" style="margin:0;font-size:11px">Plan an idea now. FacelessLab will create the project and script at the selected time, then continue production in your open studio.</p></div><span class="status">Cloudflare scheduler</span></div>
   <form id="productionScheduleForm" style="display:grid;gap:11px;margin-top:15px">
@@ -1427,7 +1439,7 @@ function navigateTo(view,updateHash=true){
  if($("pageContext"))$("pageContext").textContent=meta.context;
  const main=document.querySelector(".main");if(main)main.dataset.view=view;
  document.querySelectorAll(".nav a[data-view]").forEach(a=>a.classList.toggle("active",a.dataset.view===view));
- if(view==="publishing")refreshPublishing().catch(()=>{});
+ if(view==="publishing"){refreshPublishing().catch(()=>{});refreshEditorialBacklog().catch(()=>{});}
  if(view==="admin")refreshAdminPanel().catch(()=>{});
  if(updateHash&&location.hash!=="#"+view)history.replaceState(null,"","#"+view);
  window.scrollTo({top:0,behavior:"smooth"});
@@ -2250,6 +2262,45 @@ $("publicResearchForm")?.addEventListener("submit",async event=>{
  }catch(error){notice.textContent=error.message||"Public research unavailable.";}
  finally{button.disabled=false;}
 });
+let editorialPreviewState=null;
+async function refreshEditorialBacklog(){
+ const host=$("editorialItems"),notice=$("editorialNotice");
+ if(!host)return;
+ try{
+  const data=await api("/api/content/backlog");
+  host.innerHTML=(data.items||[]).map(item=>'<article class="scene-card" style="margin:8px 0"><b>'+escapeHtml(item.topic)+'</b><p class="muted">'+escapeHtml(item.hook)+'</p><p class="muted">'+(item.status==="planned"?escapeHtml(item.planned_date)+' · '+Number(item.planned_slot)+':00 WIB':'Unscheduled draft')+'</p><div style="display:flex;gap:6px;flex-wrap:wrap"><button class="secondary mini-btn" data-editorial-action="plan" data-id="'+escapeHtml(item.id)+'" type="button">Plan selected slot</button>'+(item.status==="planned"?'<button class="secondary mini-btn" data-editorial-action="unplan" data-id="'+escapeHtml(item.id)+'" type="button">Unplan</button>':'')+'<button class="secondary mini-btn" data-editorial-action="archive" data-id="'+escapeHtml(item.id)+'" type="button">Archive</button></div></article>').join("")||'<p class="muted">No editorial ideas saved yet.</p>';
+ }catch(error){host.textContent="Backlog unavailable.";notice.textContent=error.message;}
+}
+$("editorialForm")?.addEventListener("submit",async event=>{
+ event.preventDefault();
+ const host=$("editorialPreview"),notice=$("editorialNotice");
+ editorialPreviewState=null;host.textContent="";
+ const topic=$("editorialTopic").value,style=$("editorialStyle").value;
+ try{
+  const result=await api("/api/content/backlog",{method:"POST",body:JSON.stringify({topic,style,preview:true})});
+  editorialPreviewState={topic,style,hooks:result.hooks,exact:result.originality.exact_duplicate};
+  host.innerHTML='<p class="muted">'+(result.originality.exact_duplicate?'Exact topic match found. Review before saving.':result.originality.related_topics.length?'Similar topics found: '+escapeHtml(result.originality.related_topics.map(r=>r.topic).join("; ")):'No close lexical matches in recent history.')+'</p><label class="field" for="editorialHook">Hook direction</label><select id="editorialHook">'+result.hooks.map((h,i)=>'<option value="'+i+'">'+escapeHtml(h)+'</option>').join("")+'</select>'+(result.originality.exact_duplicate?'<label><input type="checkbox" id="editorialDuplicateAck"> I reviewed the existing topic.</label>':'')+'<button class="primary" id="editorialSave" type="button" style="margin-top:8px">Save draft idea</button>';
+  notice.textContent="Review ready. Hook directions are editorial templates, not verified claims.";
+ }catch(error){notice.textContent=error.message;}
+});
+$("editorialPreview")?.addEventListener("click",async event=>{
+ if(event.target.id!=="editorialSave"||!editorialPreviewState)return;
+ const state=editorialPreviewState,notice=$("editorialNotice"),button=event.target;
+ if($("editorialTopic").value!==state.topic||$("editorialStyle").value!==state.style){notice.textContent="Topic changed; review it again.";return;}
+ button.disabled=true;
+ try{
+  await api("/api/content/backlog",{method:"POST",body:JSON.stringify({topic:state.topic,style:state.style,hook:state.hooks[Number($("editorialHook").value)],acknowledge_duplicate:$("editorialDuplicateAck")?.checked===true})});
+  editorialPreviewState=null;$("editorialPreview").textContent="";notice.textContent="Draft saved. No production or upload scheduled.";await refreshEditorialBacklog();
+ }catch(error){notice.textContent=error.message;}finally{button.disabled=false;}
+});
+$("editorialItems")?.addEventListener("click",async event=>{
+ const button=event.target.closest("[data-editorial-action]");if(!button)return;
+ const action=button.dataset.editorialAction,notice=$("editorialNotice");
+ button.disabled=true;
+ try{await api("/api/content/backlog/"+encodeURIComponent(button.dataset.id),{method:"PATCH",body:JSON.stringify({action,date:$("editorialDate").value,slot:Number($("editorialSlot").value)})});notice.textContent="Editorial plan updated. No upload scheduled.";await refreshEditorialBacklog();}
+ catch(error){notice.textContent=error.message;}finally{button.disabled=false;}
+});
+$("editorialRefresh")?.addEventListener("click",refreshEditorialBacklog);
 async function refreshYouTubeAnalytics(){
  const button=$("refreshYoutubeAnalytics"),notice=$("youtubeAnalyticsNotice"),range=$("youtubeAnalyticsRange")?.value||"28d";
  if(button){button.disabled=true;button.textContent="Loading…";}
