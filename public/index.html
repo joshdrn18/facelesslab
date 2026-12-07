@@ -1075,7 +1075,7 @@ textarea{line-height:1.65}
    <section class="youtube-analytics" aria-labelledby="youtubeAnalyticsTitle">
      <div class="youtube-analytics-head">
       <div><span class="content-label">CHANNEL PERFORMANCE</span><h3 id="youtubeAnalyticsTitle">YouTube analytics</h3><p>Real channel data from YouTube Analytics API.</p></div>
-      <div class="youtube-analytics-controls"><select id="youtubeAnalyticsRange" aria-label="Analytics date range"><option value="7d">Last 7 days</option><option value="28d" selected>Last 28 days</option><option value="90d">Last 90 days</option><option value="365d">Last 365 days</option></select><button class="secondary" id="refreshYoutubeAnalytics" type="button">↻ Refresh stats</button></div>
+      <div class="youtube-analytics-controls"><select id="analyticsConnection" aria-label="YouTube analytics channel"><option value="">Select channel</option></select><select id="youtubeAnalyticsRange" aria-label="Analytics date range"><option value="7d">Last 7 days</option><option value="28d" selected>Last 28 days</option><option value="90d">Last 90 days</option><option value="365d">Last 365 days</option></select><button class="secondary" id="refreshYoutubeAnalytics" type="button">↻ Refresh stats</button></div>
      </div>
      <div id="youtubeAnalyticsNotice" class="notice" role="status">Connect or reconnect YouTube to load channel performance.</div>
      <div class="youtube-analytics-stats">
@@ -1096,7 +1096,7 @@ textarea{line-height:1.65}
      </section>
      <section class="youtube-analytics-card" style="margin-top:14px" aria-labelledby="performanceLearningTitle">
       <div class="cc-head"><div><span class="content-label">AUDIENCE LEARNING</span><h4 id="performanceLearningTitle" style="margin:6px 0">Performance feedback</h4><p class="muted" style="font-size:11px">Compare reported watch metrics. Suggested experiments require review; no automatic changes to production.</p></div><button class="secondary" id="loadPerformanceLearning" type="button">Analyze watch metrics</button></div>
-      <p class="muted" id="performanceLearningNotice" role="status" aria-live="polite">Not requested.</p><div id="performanceLearningResults"></div>
+      <p class="muted" id="performanceLearningNotice" role="status" aria-live="polite">Not requested.</p><div id="performanceLearningResults"></div><section class="cc-card" style="margin-top:12px"><h4>Connected channel overview</h4><p class="muted">Shared account-level AI limits; no additional allowance per channel.</p><div id="multiChannelSummary"></div></section>
       <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px"><button class="secondary" id="saveLearningSnapshot" type="button">Collect &amp; save watch report</button><button class="secondary" id="refreshLearningHistory" type="button">Refresh history</button></div>
       <div id="learningHistory" style="margin-top:12px"></div>
 
@@ -1133,7 +1133,7 @@ textarea{line-height:1.65}
   <form id="productionScheduleForm" style="display:grid;gap:11px;margin-top:15px">
    <label class="field" for="productionScheduleTopic">Video idea / topic</label><textarea id="productionScheduleTopic" rows="3" maxlength="2000" required placeholder="Example: The strange engineering behind ancient Roman concrete"></textarea>
    <div class="two"><div><label class="field" for="productionScheduleStyle">Video style</label><select id="productionScheduleStyle"><option value="storytelling">Cinematic storytelling</option><option value="anime">AI Anime</option><option value="educational">Educational / facts</option><option value="toplist">Top list / countdown</option><option value="motivation">Motivational</option><option value="news">News explainer</option></select></div><div><label class="field" for="productionScheduleDuration">Duration</label><select id="productionScheduleDuration"><option value="30">30 seconds</option><option value="45" selected>45 seconds</option><option value="60">60 seconds</option></select></div></div>
-   <div class="two"><div><label class="field" for="productionSchedulePlatform">Platform</label><select id="productionSchedulePlatform"><option value="youtube">YouTube Shorts</option><option value="tiktok">TikTok</option></select></div><div><label class="field" for="productionSchedulePrivacy">Visibility</label><select id="productionSchedulePrivacy"><option value="private" selected>Private</option><option value="unlisted">Unlisted</option><option value="public">Public</option></select></div></div>
+   <div class="two"><div><label class="field" for="scheduleConnection">Publishing account</label><select id="scheduleConnection" required><option value="">Select account</option></select><label class="field" for="productionSchedulePlatform">Platform</label><select id="productionSchedulePlatform"><option value="youtube">YouTube Shorts</option><option value="tiktok">TikTok</option></select></div><div><label class="field" for="productionSchedulePrivacy">Visibility</label><select id="productionSchedulePrivacy"><option value="private" selected>Private</option><option value="unlisted">Unlisted</option><option value="public">Public</option></select></div></div>
    <div class="two"><div><label class="field" for="productionScheduleStart">Start production</label><input id="productionScheduleStart" type="datetime-local" required></div><div><label class="field" for="productionSchedulePublish">Upload time</label><input id="productionSchedulePublish" type="datetime-local" required></div></div>
    <label style="display:flex;align-items:flex-start;gap:9px;font-size:12px;color:#c0cbe0"><input id="productionScheduleReview" type="checkbox" checked style="width:auto;margin-top:2px"><span><b>Require approval before upload</b><small class="muted" style="display:block;margin-top:3px">Recommended. Uncheck to let the system upload automatically at the selected time after rendering.</small></span></label>
    <div class="actions"><button class="primary" id="createProductionSchedule" type="submit">＋ Schedule content production</button></div>
@@ -1143,7 +1143,7 @@ textarea{line-height:1.65}
   <p class="production-note" style="margin-top:11px">Important: script jobs run in the background, but FFmpeg rendering runs in your browser. Keep FacelessLab open and your device awake while a scheduled production is rendering. If the tab is closed, it can resume when you open the studio again.</p>
  </section>
  <div class="content-card" style="margin-top:14px"><span class="content-label">PREPARE A VIDEO</span><h3 style="margin:8px 0">Create publishing draft</h3><p>Choose an MP4 already saved in Cloud backups. Save a draft, review the details, then press Publish now to upload it to your connected channel.</p>
-    <form id="publishDraftForm"><label class="field" for="publishBackup">Cloud video</label><select id="publishBackup" required><option value="">Load cloud backups…</option></select><div class="two"><div><label class="field" for="publishPlatform">Platform</label><select id="publishPlatform"><option value="youtube">YouTube Shorts</option><option value="tiktok">TikTok</option></select></div><div><label class="field" for="publishPrivacy">Visibility</label><select id="publishPrivacy"><option value="private">Private</option><option value="unlisted">Unlisted (YouTube)</option><option value="public">Public</option></select></div></div><label class="field" for="publishTitle">Title / caption</label><input id="publishTitle" maxlength="100" required placeholder="Enter video title or caption"><label class="field" for="publishDescription">Description</label><textarea id="publishDescription" maxlength="5000" rows="3" placeholder="Video description"></textarea><label class="field" for="publishHashtags">Hashtags</label><input id="publishHashtags" maxlength="1000" placeholder="#shorts #anime #story"><label class="field" for="publishScheduledAt">Schedule upload (optional)</label><input id="publishScheduledAt" type="datetime-local"><div class="muted" style="font-size:11px;margin-top:5px">Leave empty to save as a draft. Scheduled videos are queued automatically when their time arrives.</div><div id="publishTagsField" style="margin-top:12px"><label class="field" for="publishTags">YouTube tags · search keywords</label><textarea id="publishTags" maxlength="1200" rows="2" placeholder="anime story, animated short, mystery explained"></textarea><div class="muted" style="font-size:11px;line-height:1.55;margin-top:5px">Separate tags with commas or new lines. Up to 30 tags and 500 characters total. These are separate from hashtags.</div><div id="publishTagsCount" class="muted" aria-live="polite" style="font-size:11px;text-align:right;margin-top:4px">0/30 tags · 0/500 characters</div></div><div class="actions"><button class="primary" id="savePublishDraft" type="submit">Save publishing draft</button><button class="secondary" type="button" id="refreshPublishing">Refresh</button></div><div class="notice" id="publishDraftNotice" role="status"></div>
+    <form id="publishDraftForm"><label class="field" for="publishBackup">Cloud video</label><select id="publishBackup" required><option value="">Load cloud backups…</option></select><div class="two"><div><label class="field" for="draftConnection">Publishing account</label><select id="draftConnection" required><option value="">Select account</option></select><label class="field" for="publishPlatform">Platform</label><select id="publishPlatform"><option value="youtube">YouTube Shorts</option><option value="tiktok">TikTok</option></select></div><div><label class="field" for="publishPrivacy">Visibility</label><select id="publishPrivacy"><option value="private">Private</option><option value="unlisted">Unlisted (YouTube)</option><option value="public">Public</option></select></div></div><label class="field" for="publishTitle">Title / caption</label><input id="publishTitle" maxlength="100" required placeholder="Enter video title or caption"><label class="field" for="publishDescription">Description</label><textarea id="publishDescription" maxlength="5000" rows="3" placeholder="Video description"></textarea><label class="field" for="publishHashtags">Hashtags</label><input id="publishHashtags" maxlength="1000" placeholder="#shorts #anime #story"><label class="field" for="publishScheduledAt">Schedule upload (optional)</label><input id="publishScheduledAt" type="datetime-local"><div class="muted" style="font-size:11px;margin-top:5px">Leave empty to save as a draft. Scheduled videos are queued automatically when their time arrives.</div><div id="publishTagsField" style="margin-top:12px"><label class="field" for="publishTags">YouTube tags · search keywords</label><textarea id="publishTags" maxlength="1200" rows="2" placeholder="anime story, animated short, mystery explained"></textarea><div class="muted" style="font-size:11px;line-height:1.55;margin-top:5px">Separate tags with commas or new lines. Up to 30 tags and 500 characters total. These are separate from hashtags.</div><div id="publishTagsCount" class="muted" aria-live="polite" style="font-size:11px;text-align:right;margin-top:4px">0/30 tags · 0/500 characters</div></div><div class="actions"><button class="primary" id="savePublishDraft" type="submit">Save publishing draft</button><button class="secondary" type="button" id="refreshPublishing">Refresh</button></div><div class="notice" id="publishDraftNotice" role="status"></div>
     </form>
    </div>
    <section id="publishingDraftsSection" aria-labelledby="publishingDraftsTitle">
@@ -2375,14 +2375,14 @@ function renderPerformanceLearning(report){
 $("loadPerformanceLearning")?.addEventListener("click",async()=>{
  const button=$("loadPerformanceLearning"),notice=$("performanceLearningNotice"),range=$("youtubeAnalyticsRange")?.value||"28d";
  button.disabled=true;notice.textContent="Requesting reported watch metrics…";$("performanceLearningResults").textContent="";
- try{const data=await api("/api/publishing/youtube/analytics?range="+encodeURIComponent(range)+"&learning=true");if(range!==($("youtubeAnalyticsRange")?.value||"28d")){renderPerformanceLearning(null);return;}renderYouTubeAnalytics(data);renderPerformanceLearning(data.performance_learning);}
+ try{const data=await api("/api/publishing/youtube/analytics?range="+encodeURIComponent(range)+"&learning=true"+analyticsChannelQuery("&"));if(range!==($("youtubeAnalyticsRange")?.value||"28d")){renderPerformanceLearning(null);return;}renderYouTubeAnalytics(data);renderPerformanceLearning(data.performance_learning);}
  catch(error){notice.textContent=error.message||"Watch metrics unavailable.";}finally{button.disabled=false;}
 });
 async function refreshLearningHistory(){
  const host=$("learningHistory");if(!host)return;
  host.textContent="Loading saved learning reports…";
  try{
-  const d=await api("/api/content/learning"),weekly=d.weekly;
+  const d=await api("/api/content/learning"+analyticsChannelQuery("?")),weekly=d.weekly;
   const snapshots=Array.isArray(d.snapshots)?d.snapshots:[],experiments=Array.isArray(d.experiments)?d.experiments:[];
   host.innerHTML='<section class="cc-card"><h4>Weekly intelligence summary</h4><p class="muted">'+escapeHtml(weekly?.available?weekly.start_date+" – "+weekly.end_date+" · "+weekly.eligible_videos+" eligible videos · "+weekly.median_average_view_percentage+"% median viewed. "+weekly.note:weekly?.reason||"No saved report.")+'</p></section>'+
   '<h4>Saved reports</h4>'+snapshots.slice(0,12).map(r=>'<article class="cc-card" style="margin-top:8px"><b>'+escapeHtml(r.start_date)+' – '+escapeHtml(r.end_date)+'</b><p class="muted">'+Number(r.range_days)+'-day window · '+Number(r.report.eligible_videos)+' eligible videos · '+Number(r.report.median_average_view_percentage).toFixed(1)+'% median viewed</p>'+(r.report.experiments||[]).map((p,i)=>'<button class="secondary mini-btn" type="button" data-learn-action="save" data-id="'+escapeHtml(r.id)+'" data-index="'+i+'">Plan '+escapeHtml(p.name)+'</button>').join("")+'</article>').join("")+
@@ -2393,7 +2393,7 @@ $("refreshLearningHistory")?.addEventListener("click",refreshLearningHistory);
 $("saveLearningSnapshot")?.addEventListener("click",async()=>{
  const b=$("saveLearningSnapshot"),notice=$("performanceLearningNotice"),range=$("youtubeAnalyticsRange")?.value||"28d";b.disabled=true;
  try{
-  const d=await api("/api/publishing/youtube/learning-snapshot?range="+encodeURIComponent(range),{method:"POST",body:"{}"});
+  const d=await api("/api/publishing/youtube/learning-snapshot?range="+encodeURIComponent(range)+analyticsChannelQuery("&"),{method:"POST",body:"{}"});
   if(range===($("youtubeAnalyticsRange")?.value||"28d"))renderPerformanceLearning(d.performance_learning);
   notice.textContent=d.learning_snapshot?(d.learning_snapshot.created?"Watch report saved.":"Reporting window already saved."):"No eligible report saved, or history limit reached.";
   await refreshLearningHistory();
@@ -2417,7 +2417,7 @@ async function refreshYouTubeAnalytics(){
  if(button){button.disabled=true;button.textContent="Loading…";}
  if(notice){notice.style.color="";notice.textContent="Fetching channel analytics from YouTube…";}
  try{
-  const data=await api("/api/publishing/youtube/analytics?range="+encodeURIComponent(range));renderYouTubeAnalytics(data);
+  const data=await api("/api/publishing/youtube/analytics?range="+encodeURIComponent(range)+analyticsChannelQuery("&"));renderYouTubeAnalytics(data);
   if(notice){notice.style.color="#8fe0c4";notice.textContent="Live YouTube channel analytics loaded.";}
  }catch(error){
   for(const id of ["ytAnalyticsViews","ytAnalyticsLikes","ytAnalyticsComments","ytAnalyticsSubs","ytAnalyticsEngagement"]){const el=$(id);if(el)el.textContent="—";}
@@ -2428,6 +2428,30 @@ async function refreshYouTubeAnalytics(){
 }
 $("refreshYoutubeAnalytics")?.addEventListener("click",refreshYouTubeAnalytics);
 $("youtubeAnalyticsRange")?.addEventListener("change",refreshYouTubeAnalytics);
+let availablePublishingConnections=[];
+function syncConnectionSelectors(){
+ for(const [id,platform] of [["analyticsConnection","youtube"],["scheduleConnection",$("productionSchedulePlatform")?.value],["draftConnection",$("publishPlatform")?.value]]){
+  const el=$(id);if(!el)continue;
+  const old=el.value,choices=availablePublishingConnections.filter(c=>c.platform===platform&&c.status==="active");
+  el.innerHTML='<option value="">Select account</option>'+choices.map(c=>'<option value="'+escapeHtml(c.id)+'">'+escapeHtml(c.display_name||c.platform_user_id)+' · '+escapeHtml(c.platform_user_id)+'</option>').join("");
+  el.value=choices.some(c=>c.id===old)?old:choices.length===1?choices[0].id:"";
+ }
+}
+function analyticsChannelQuery(prefix){
+ const id=$("analyticsConnection")?.value;
+ if(!id)throw Error("Select a YouTube channel first.");
+ return prefix+"connection_id="+encodeURIComponent(id);
+}
+async function refreshChannelSummary(){
+ const host=$("multiChannelSummary");if(!host)return;
+ try{
+  const d=await api("/api/publishing/channel-summary");
+  host.innerHTML=(d.channels||[]).map(c=>'<article class="cc-card"><b>'+escapeHtml(c.display_name||c.platform_user_id)+'</b><p class="muted">'+escapeHtml(c.platform)+' · '+escapeHtml(c.status)+'</p><p>Publishing: '+escapeHtml((c.jobs||[]).map(j=>j.status+" "+j.count).join(" · ")||"No jobs")+'</p><p>Production: '+escapeHtml((c.schedules||[]).map(j=>j.status+" "+j.count).join(" · ")||"No schedules")+'</p></article>').join("")||'<p class="muted">No channels connected.</p>';
+ }catch(error){host.textContent=error.message||"Channel summary unavailable.";}
+}
+$("analyticsConnection")?.addEventListener("change",()=>{refreshYouTubeAnalytics().catch(()=>{});refreshLearningHistory().catch(()=>{});});
+$("productionSchedulePlatform")?.addEventListener("change",syncConnectionSelectors);
+$("publishPlatform")?.addEventListener("change",syncConnectionSelectors);
 async function refreshPublishing(){
  const oauthParams=new URLSearchParams(location.search),connectedPlatform=oauthParams.get("connected"),oauthError=oauthParams.get("oauth_error"),oauthNotice=$("publishDraftNotice");
  if(oauthNotice&&(connectedPlatform||oauthError)){oauthNotice.style.color=oauthError?"var(--red)":"#8fe0c4";oauthNotice.textContent=oauthError||("Successfully connected "+(connectedPlatform==="youtube"?"YouTube":"TikTok")+".");history.replaceState(null,"",location.pathname+"#publishing");}
@@ -2435,6 +2459,8 @@ async function refreshPublishing(){
  try{
   const [connectionsData,jobsData,backupData]=await Promise.all([api("/api/publishing/connections"),api("/api/publishing/jobs"),api("/api/video-backups")]);
   const connections=connectionsData.connections||[],configured=connectionsData.configured||{};
+  availablePublishingConnections=connections;syncConnectionSelectors();
+  refreshChannelSummary().catch(()=>{});
   for(const platform of ["youtube","tiktok"]){
    const el=$(platform+"Connection"),button=$("connect"+(platform==="youtube"?"Youtube":"Tiktok"));
    const row=connections.find(c=>c.platform===platform),ready=!!(configured[platform]&&configured.encryption);
@@ -2604,7 +2630,7 @@ $("productionScheduleForm")?.addEventListener("submit",async event=>{
  try{
   await api("/api/production/schedules",{method:"POST",body:JSON.stringify({
    topic,style:$("productionScheduleStyle").value,duration_seconds:Number($("productionScheduleDuration").value),
-   platform:$("productionSchedulePlatform").value,privacy:$("productionSchedulePrivacy").value,
+   platform:$("productionSchedulePlatform").value,connection_id:$("scheduleConnection").value,privacy:$("productionSchedulePrivacy").value,
    production_at:new Date(startValue).toISOString(),publish_at:new Date(publishValue).toISOString(),
    review_required:$("productionScheduleReview").checked
   })});
@@ -2644,7 +2670,7 @@ $("publishDraftForm")?.addEventListener("submit",async event=>{
  event.preventDefault();const button=$("savePublishDraft"),notice=$("publishDraftNotice"),selectedPlatform=$("publishPlatform").value,tagData=parseYouTubeTagInput();
  if(selectedPlatform==="youtube"&&(tagData.tags.length>30||tagData.characters>500)){notice.style.color="var(--red)";notice.textContent="YouTube tags must be limited to 30 tags and 500 characters total.";return;}
  button.disabled=true;button.textContent="Saving…";notice.textContent="";
- try{await api("/api/publishing/jobs",{method:"POST",body:JSON.stringify({backup_id:$("publishBackup").value,platform:selectedPlatform,title:$("publishTitle").value,description:$("publishDescription").value,hashtags:$("publishHashtags").value,tags:selectedPlatform==="youtube"?tagData.tags:[],privacy:$("publishPrivacy").value,scheduled_at:$("publishScheduledAt").value?new Date($("publishScheduledAt").value).toISOString():null})});notice.style.color="#8fe0c4";notice.textContent=$("publishScheduledAt").value?"Video scheduled for automatic upload.":"Publishing draft saved.";await refreshPublishing();}
+ try{await api("/api/publishing/jobs",{method:"POST",body:JSON.stringify({backup_id:$("publishBackup").value,platform:selectedPlatform,connection_id:$("draftConnection").value,title:$("publishTitle").value,description:$("publishDescription").value,hashtags:$("publishHashtags").value,tags:selectedPlatform==="youtube"?tagData.tags:[],privacy:$("publishPrivacy").value,scheduled_at:$("publishScheduledAt").value?new Date($("publishScheduledAt").value).toISOString():null})});notice.style.color="#8fe0c4";notice.textContent=$("publishScheduledAt").value?"Video scheduled for automatic upload.":"Publishing draft saved.";await refreshPublishing();}
  catch(error){notice.style.color="";notice.textContent=error.message||"Could not save publishing draft.";}
  finally{button.disabled=false;button.textContent="Save publishing draft";}
 });
