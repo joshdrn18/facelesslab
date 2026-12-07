@@ -1094,6 +1094,10 @@ textarea{line-height:1.65}
       <div id="youtubeContentInsights" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:13px"><div class="muted">Refresh analytics to generate content ideas.</div></div>
       <div id="youtubeContentCopyNotice" class="muted" role="status" aria-live="polite" style="font-size:11px;margin-top:9px"></div>
      </section>
+     <section class="youtube-analytics-card" style="margin-top:14px" aria-labelledby="performanceLearningTitle">
+      <div class="cc-head"><div><span class="content-label">AUDIENCE LEARNING</span><h4 id="performanceLearningTitle" style="margin:6px 0">Performance feedback</h4><p class="muted" style="font-size:11px">Compare reported watch metrics. Suggested experiments require review; no automatic changes to production.</p></div><button class="secondary" id="loadPerformanceLearning" type="button">Analyze watch metrics</button></div>
+      <p class="muted" id="performanceLearningNotice" role="status" aria-live="polite">Not requested.</p><div id="performanceLearningResults"></div>
+     </section>
      <details class="youtube-analytics-card" style="margin-top:14px" id="publicResearchPanel">
       <summary><b>Public topic research · admin only</b></summary>
       <p class="muted" style="font-size:11px">Search recent short-duration public videos. Results are source material for original ideas, not a viral prediction. Optional research service must be configured.</p>
@@ -2355,8 +2359,25 @@ $("editorialItems")?.addEventListener("click",async event=>{
  catch(error){notice.textContent=error.message;}finally{button.disabled=false;}
 });
 $("editorialRefresh")?.addEventListener("click",refreshEditorialBacklog);
+function renderPerformanceLearning(report){
+ const host=$("performanceLearningResults"),notice=$("performanceLearningNotice");if(!host||!notice)return;
+ host.textContent="";
+ if(report?.available!==true){notice.textContent=report?.reason||"Watch metrics not requested.";return;}
+ notice.textContent=report.eligible_videos+" eligible reported videos · "+report.limitations;
+ const metric=(v,d=1)=>typeof v==="number"&&Number.isFinite(v)?v.toFixed(d):"Unavailable";
+ host.innerHTML='<div class="cc-card"><div class="content-label">COHORT MEDIAN</div><strong style="font-size:22px">'+metric(report.median_average_view_percentage)+'%</strong><p class="muted">Average percentage viewed, not first-seconds retention.</p></div>'+
+ (report.videos||[]).map(v=>'<div class="cc-row"><div><b>'+escapeHtml(v.title)+'</b><p class="muted">'+formatAnalyticsNumber(v.engaged_views)+' engaged views · '+metric(v.average_view_duration)+'s average duration</p></div><strong>'+metric(v.average_view_percentage)+'%</strong></div>').join("")+
+ (report.experiments||[]).map(x=>'<article class="cc-card" style="margin-top:10px"><div class="content-label">PROPOSED EXPERIMENT · NOT A PROVEN WINNER</div><h4>'+escapeHtml(x.name)+'</h4><p>'+escapeHtml(x.hypothesis)+'</p><p class="muted">'+escapeHtml(x.change)+'</p><p class="muted">Minimum '+Number(x.minimum_videos_per_variant)+' videos per variant, '+Number(x.minimum_engaged_views)+' engaged views per video. '+escapeHtml(x.decision)+'</p></article>').join("");
+}
+$("loadPerformanceLearning")?.addEventListener("click",async()=>{
+ const button=$("loadPerformanceLearning"),notice=$("performanceLearningNotice"),range=$("youtubeAnalyticsRange")?.value||"28d";
+ button.disabled=true;notice.textContent="Requesting reported watch metrics…";$("performanceLearningResults").textContent="";
+ try{const data=await api("/api/publishing/youtube/analytics?range="+encodeURIComponent(range)+"&learning=true");if(range!==($("youtubeAnalyticsRange")?.value||"28d")){renderPerformanceLearning(null);return;}renderYouTubeAnalytics(data);renderPerformanceLearning(data.performance_learning);}
+ catch(error){notice.textContent=error.message||"Watch metrics unavailable.";}finally{button.disabled=false;}
+});
 async function refreshYouTubeAnalytics(){
  const button=$("refreshYoutubeAnalytics"),notice=$("youtubeAnalyticsNotice"),range=$("youtubeAnalyticsRange")?.value||"28d";
+ renderPerformanceLearning(null);
  if(button){button.disabled=true;button.textContent="Loading…";}
  if(notice){notice.style.color="";notice.textContent="Fetching channel analytics from YouTube…";}
  try{
