@@ -33,3 +33,17 @@ test('missing captions blocks before downloads',async()=>{
  const f=fixture();f.subtitles.subtitles.cues=[];
  await assert.rejects(renderSavedEpisode({...f,download:async()=>{throw Error('Unexpected download');}}),/Saved audio or captions missing/);
 });
+
+test('duplicate downloaded visual bytes block native rendering',async()=>{
+ const workdir=await mkdtemp(join(tmpdir(),'fl-duplicate-'));
+ try{
+  await assert.rejects(renderSavedEpisode({...fixture(),workdir,outputPath:join(workdir,'out.mp4'),download:async()=>Buffer.from('identical bytes'),render:async()=>{throw Error('Unexpected render');}}),/Duplicate scene image bytes/);
+ }finally{await rm(workdir,{recursive:true,force:true});}
+});
+test('stored visual hash mismatch blocks native rendering',async()=>{
+ const workdir=await mkdtemp(join(tmpdir(),'fl-hash-'));
+ try{
+  const f=fixture();f.visuals.visuals.find(v=>v.scene_number===1).content_sha256='0'.repeat(64);
+  await assert.rejects(renderSavedEpisode({...f,workdir,outputPath:join(workdir,'out.mp4'),download:async path=>Buffer.from(path),render:async()=>{throw Error('Unexpected render');}}),/Saved scene image integrity mismatch/);
+ }finally{await rm(workdir,{recursive:true,force:true});}
+});
