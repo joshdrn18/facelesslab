@@ -23,7 +23,7 @@ jobs:
       - name: Check Worker syntax
         run: node --check src/index.js
       - name: Run offline safety and SQLite regression tests
-        run: node --test tests/phase-1-safety.test.mjs tests/publish-reconciliation.test.mjs tests/text-provider-registry.test.mjs tests/script-quality.test.mjs tests/visual-direction.test.mjs tests/content-intelligence.test.mjs tests/public-research.test.mjs tests/editorial-backlog.test.mjs tests/publish-recovery-control.test.mjs tests/pilot-deadline.test.mjs tests/command-center.test.mjs tests/performance-learning.test.mjs tests/learning-memory.test.mjs
+        run: node --test tests/phase-1-safety.test.mjs tests/publish-reconciliation.test.mjs tests/text-provider-registry.test.mjs tests/script-quality.test.mjs tests/visual-direction.test.mjs tests/content-intelligence.test.mjs tests/public-research.test.mjs tests/editorial-backlog.test.mjs tests/publish-recovery-control.test.mjs tests/pilot-deadline.test.mjs tests/command-center.test.mjs tests/performance-learning.test.mjs tests/learning-memory.test.mjs tests/multi-channel.test.mjs
 
       - name: Verify native media tools
         run: |
