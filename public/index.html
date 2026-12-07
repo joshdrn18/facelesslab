@@ -1088,6 +1088,19 @@ textarea{line-height:1.65}
       <div id="youtubeContentInsights" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:13px"><div class="muted">Refresh analytics to generate content ideas.</div></div>
       <div id="youtubeContentCopyNotice" class="muted" role="status" aria-live="polite" style="font-size:11px;margin-top:9px"></div>
      </section>
+     <details class="youtube-analytics-card" style="margin-top:14px" id="publicResearchPanel">
+      <summary><b>Public topic research · admin only</b></summary>
+      <p class="muted" style="font-size:11px">Search recent short-duration public videos. Results are source material for original ideas, not a viral prediction. Optional research service must be configured.</p>
+      <form id="publicResearchForm" style="display:grid;gap:10px;margin-top:12px">
+       <label class="field" for="publicResearchQuery">Topic / search keywords</label>
+       <input id="publicResearchQuery" minlength="3" maxlength="120" required placeholder="Original anime storytelling">
+       <label class="field" for="publicResearchDays">Publication window</label>
+       <select id="publicResearchDays"><option value="7">7 days</option><option value="14" selected>14 days</option><option value="30">30 days</option></select>
+       <button class="secondary" type="submit" id="publicResearchButton">Research public videos</button>
+      </form>
+      <p id="publicResearchNotice" class="muted" role="status" aria-live="polite"></p>
+      <div id="publicResearchResults" class="youtube-analytics-top"></div>
+     </details>
      <p class="youtube-analytics-note" id="youtubeAnalyticsUpdated">Analytics data can be delayed by YouTube. This panel uses real API data and never fills missing metrics with estimates.</p>
     </section>
     <section class="content-card" id="productionSchedulerPanel" style="margin-top:14px">
@@ -2222,6 +2235,20 @@ $("youtubeContentIntelligence")?.addEventListener("click",async event=>{
   await navigator.clipboard.writeText(idea.brief);
   if(notice)notice.textContent="Script brief copied. Paste it into your project topic or script workflow.";
  }catch(error){if(notice)notice.textContent=error.message||"Could not copy the script brief. Check browser clipboard permissions.";}
+});
+$("publicResearchForm")?.addEventListener("submit",async event=>{
+ event.preventDefault();
+ const button=$("publicResearchButton"),notice=$("publicResearchNotice"),host=$("publicResearchResults");
+ host.textContent="";
+ if(currentUser?.role!=="admin"){notice.textContent="Administrator access required.";return;}
+ button.disabled=true;notice.textContent="Fetching public YouTube research…";
+ try{
+  const data=await api("/api/admin/content-research",{method:"POST",body:JSON.stringify({query:$("publicResearchQuery").value,days:Number($("publicResearchDays").value)})});
+  notice.textContent=(data.videos||[]).length+" matching public videos · "+data.limitations;
+  const metric=v=>v===null||v===undefined?"Unavailable":formatAnalyticsNumber(v);
+  host.innerHTML=(data.videos||[]).map(v=>'<article class="youtube-analytics-video"><div style="min-width:0"><b>'+escapeHtml(v.title)+'</b><small>'+escapeHtml(v.channel_title)+' · '+escapeHtml(String(v.published_at).slice(0,10))+' · '+Number(v.duration_seconds)+'s</small><small>'+metric(v.views)+' views · '+metric(v.likes)+' likes · '+metric(v.comments)+' comments</small><a class="mini-btn" target="_blank" rel="noopener noreferrer" href="https://www.youtube.com/watch?v='+encodeURIComponent(v.video_id)+'">View original</a></div></article>').join("");
+ }catch(error){notice.textContent=error.message||"Public research unavailable.";}
+ finally{button.disabled=false;}
 });
 async function refreshYouTubeAnalytics(){
  const button=$("refreshYoutubeAnalytics"),notice=$("youtubeAnalyticsNotice"),range=$("youtubeAnalyticsRange")?.value||"28d";
