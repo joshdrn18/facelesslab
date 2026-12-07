@@ -61,6 +61,11 @@ function findCheckpoint(list,title){
 try{
  token=(await api('/api/auth/login','POST',{email,password})).token;
  if(!token)throw new Error('Login failed');
+ if(mode==='public'){
+  if(!pilotOnly)throw Error('Only the explicitly authorized Part 21 pilot may publish automatically');
+  const health=await api('/api/admin/publishing/health');
+  if(health.pilot_deadline_protection!==true||health.paused!==false)throw Error('Publishing protection unavailable or paused; no upload queued');
+ }
  if(mode==='budget-audit'||mode==='public'){
   const b=await api('/api/admin/cloudflare-billing');
   const bill=b.billable_usage||{}, ai=b.ai_analytics||{}, today=ai.today||{};
@@ -249,7 +254,7 @@ try{
  const previous=jobs.find(j=>j.platform==='youtube'&&episode(j.title)===next-1&&j.status==='published'&&j.privacy==='public');
  const description=String(script.youtube_description||script.hook||'Kenji protects Neo-Tokyo.').trim()+(previous?.provider_url?'\n\nPrevious episode: '+previous.provider_url:'')+'\n\nSubscribe for the next chapter.';
  if(publishAt&&publishAt.getTime()-Date.now()<120000)throw Error('Publishing window expired before queue request; checkpoint retained');
- const job=(await api('/api/publishing/jobs','POST',{backup_id:backup.id,platform:'youtube',title,description,hashtags:(Array.isArray(script.hashtags)?script.hashtags:[]).join(' '),tags,privacy:mode,scheduled_at:(publishAt||new Date(Date.now()+90000)).toISOString()})).job;
+ const job=(await api('/api/publishing/jobs','POST',{backup_id:backup.id,platform:'youtube',title,description,hashtags:(Array.isArray(script.hashtags)?script.hashtags:[]).join(' '),tags,privacy:mode,scheduled_at:(publishAt||new Date(Date.now()+90000)).toISOString(),...(mode==='public'?{production_key:'facelesslab:kenji:part:21',publish_deadline_at:new Date(publishAt.getTime()+300000).toISOString()}: {})})).job;
  if(!job?.id)throw new Error('Publish job missing');
  console.log('Upload queued: Part '+next+' at '+(publishAt?.toISOString()||'next available time'));
  if(!publishAt)for(let i=0;i<40;i++){await sleep(15000);const current=(await api('/api/publishing/jobs')).jobs?.find(j=>j.id===job.id);if(current?.status==='published'){console.log('Published '+current.provider_url);break;}if(['failed','cancelled'].includes(current?.status))throw new Error('Publishing failed; inspect dashboard');if(i===39)throw new Error('Publishing pending; do not duplicate');}
