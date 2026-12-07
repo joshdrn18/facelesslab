@@ -2,10 +2,10 @@ name: FacelessLab Phase 1 Safety Tests
 on:
   push:
     branches: ['upgrade/phase-1-safety']
-    paths: ['src/**', 'tests/**', 'migrations/**', 'scripts/native-cinematic-render.mjs', 'scripts/scene-similarity.mjs', 'scripts/speech-timeline.mjs', 'scripts/media-quality-inspector.mjs', 'scripts/render-saved-episode.mjs', 'scripts/auto-produce.mjs', '.github/workflows/auto-production.yml', '.github/workflows/phase-1-safety.yml']
+    paths: ['src/**', 'public/index.html', 'tests/**', 'migrations/**', 'scripts/native-cinematic-render.mjs', 'scripts/scene-similarity.mjs', 'scripts/speech-timeline.mjs', 'scripts/media-quality-inspector.mjs', 'scripts/render-saved-episode.mjs', 'scripts/auto-produce.mjs', '.github/workflows/auto-production.yml', '.github/workflows/phase-1-safety.yml']
   pull_request:
     branches: [main]
-    paths: ['src/**', 'tests/**', 'migrations/**', 'scripts/native-cinematic-render.mjs', 'scripts/scene-similarity.mjs', 'scripts/speech-timeline.mjs', 'scripts/media-quality-inspector.mjs', 'scripts/render-saved-episode.mjs', 'scripts/auto-produce.mjs', '.github/workflows/auto-production.yml', '.github/workflows/phase-1-safety.yml']
+    paths: ['src/**', 'public/index.html', 'tests/**', 'migrations/**', 'scripts/native-cinematic-render.mjs', 'scripts/scene-similarity.mjs', 'scripts/speech-timeline.mjs', 'scripts/media-quality-inspector.mjs', 'scripts/render-saved-episode.mjs', 'scripts/auto-produce.mjs', '.github/workflows/auto-production.yml', '.github/workflows/phase-1-safety.yml']
 permissions:
   contents: read
 concurrency:
@@ -23,7 +23,7 @@ jobs:
       - name: Check Worker syntax
         run: node --check src/index.js
       - name: Run offline safety and SQLite regression tests
-        run: node --test tests/phase-1-safety.test.mjs tests/publish-reconciliation.test.mjs tests/text-provider-registry.test.mjs tests/script-quality.test.mjs tests/visual-direction.test.mjs
+        run: node --test tests/phase-1-safety.test.mjs tests/publish-reconciliation.test.mjs tests/text-provider-registry.test.mjs tests/script-quality.test.mjs tests/visual-direction.test.mjs tests/content-intelligence.test.mjs
 
       - name: Verify native media tools
         run: |
