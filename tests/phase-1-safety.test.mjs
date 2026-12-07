@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
-import { runTrackedAI, processPublishQueueMessage } from "../src/index.js";
+import { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage } from "../src/index.js";
 
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
 
@@ -68,4 +68,46 @@ test("missing connection after successful claim records failure instead of leavi
   await assert.rejects(processPublishQueueMessage({ body: { job_id: "job-1" } }, env), /Connected social account not found/);
   assert.ok(writes.some(({ sql }) => sql.includes("publish_jobs SET status='failed'")));
   assert.ok(writes.some(({ sql }) => sql.includes("UPDATE production_schedules")));
+});
+
+function voiceCheckpointEnv(checkpoint) {
+  const writes = [];
+  let inferenceCalls = 0;
+  let acks = 0;
+  const env = {
+    DB: mockDB(async (method, sql, args) => {
+      if (sql.includes("SELECT g.id,g.status,g.input_json")) return { status: "processing", input_json: JSON.stringify({script_generation_id:"s1"}) };
+      if (sql.includes("SELECT output_json FROM generations")) return {output_json: JSON.stringify({narration:"A saved narration."})};
+      if (method === "run") { writes.push({sql,args}); return {meta:{changes:1}}; }
+      throw new Error("Unexpected SQL: " + sql);
+    }),
+    MEDIA: {
+      async head(key) {
+        assert.equal(key, "users/u1/projects/p1/voice/g1.mp3");
+        return checkpoint;
+      },
+      async put() { throw new Error("Existing checkpoint must not be overwritten"); }
+    },
+    AI: { async run() { inferenceCalls++; throw new Error("Inference must not run"); } }
+  };
+  const message = { body: {type:"generate_voice", generation_id:"g1", project_id:"p1", user_id:"u1"}, ack(){acks++;}, retry(){throw new Error("Must not retry this checkpoint");} };
+  return {env,message,writes,counts:()=>({inferenceCalls,acks})};
+}
+const validVoice = {size:1234,httpMetadata:{contentType:"audio/mpeg"},customMetadata:{userId:"u1",projectId:"p1",generationId:"g1"}};
+
+test("recovers exact R2 voice checkpoint and finalizes D1 without inference", async () => {
+  const c=voiceCheckpointEnv(validVoice);
+  await processVoiceQueueMessage(c.message,c.env);
+  const completed=c.writes.find(w=>w.sql.includes("status='completed'"));
+  assert.ok(completed);
+  assert.equal(JSON.parse(completed.args[0]).bytes,1234);
+  assert.equal(JSON.parse(completed.args[0]).object_key,"users/u1/projects/p1/voice/g1.mp3");
+  assert.deepEqual(c.counts(),{inferenceCalls:0,acks:1});
+});
+test("rejects inconsistent R2 voice checkpoint without automatic inference", async () => {
+  const c=voiceCheckpointEnv({...validVoice,customMetadata:{...validVoice.customMetadata,generationId:"wrong"}});
+  await processVoiceQueueMessage(c.message,c.env);
+  assert.ok(c.writes.some(w=>w.sql.includes("status='failed'")));
+  assert.ok(!c.writes.some(w=>w.sql.includes("status='completed'")));
+  assert.deepEqual(c.counts(),{inferenceCalls:0,acks:1});
 });
