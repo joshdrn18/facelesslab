@@ -264,14 +264,65 @@ function extractJson(text) {
   throw new Error("AI returned an invalid script format.");
 }
 
+// Only explicitly configured endpoints are eligible for text generation.
+// Adding a paid provider requires a separate owner-approved policy change.
+const TEXT_PROVIDER_ALLOWED_ORIGIN = "https://api.groq.com";
+const textProviderHealth = new Map();
+function getTextProviderRegistry(env) {
+  return [
+    {name:"primary",apiKey:env.AI_API_KEY,baseUrl:env.AI_BASE_URL,model:env.AI_MODEL,enabled:true},
+    {name:"fallback",apiKey:env.AI_FALLBACK_API_KEY,baseUrl:env.AI_FALLBACK_BASE_URL,model:env.AI_FALLBACK_MODEL,enabled:env.AI_FALLBACK_ENABLED==="true"}
+  ].map(p=>{
+    let endpointAllowed=false;
+    try {
+      const u=new URL(String(p.baseUrl||""));
+      endpointAllowed=u.origin===TEXT_PROVIDER_ALLOWED_ORIGIN&&u.pathname.replace(/\/$/,"")==="/openai/v1"&&!u.username&&!u.password&&!u.search&&!u.hash;
+    } catch {}
+    const configured=Boolean(p.apiKey&&String(p.model||"").trim()&&p.baseUrl);
+    const state=!p.enabled?"disabled":!configured?"not_configured":!endpointAllowed?"blocked_endpoint":"eligible";
+    return {...p,state,baseUrl:endpointAllowed?TEXT_PROVIDER_ALLOWED_ORIGIN+"/openai/v1":null};
+  });
+}
+function providerHealthKey(p){return p.name+":"+p.model;}
+function providerSnapshot(env,now=Date.now()){
+  return getTextProviderRegistry(env).map(p=>{
+    const h=textProviderHealth.get(providerHealthKey(p));
+    return {name:p.name,model:p.model||null,configuration:p.state,
+      health:p.state!=="eligible"?"unavailable":h?.until>now?"cooldown":h?.status||"unknown",
+      cooldown_until:h?.until>now?new Date(h.until).toISOString():null,
+      last_checked_at:h?.checkedAt?new Date(h.checkedAt).toISOString():null,
+      last_http_status:h?.httpStatus||null};
+  });
+}
+function providerFailure(code,status,message){
+  const e=new Error(message);e.code=code;if(status)e.status=status;return e;
+}
+async function runTextProvider(env,provider,prompt,systemPrompt=null,temperature=0.68){
+  if(provider.state!=="eligible")throw providerFailure("TEXT_PROVIDER_NOT_ELIGIBLE",0,"Text provider is disabled, unconfigured or blocked by endpoint policy.");
+  const key=providerHealthKey(provider),before=textProviderHealth.get(key),now=Date.now();
+  if(before?.until>now)throw providerFailure("TEXT_PROVIDER_COOLDOWN",before.httpStatus,"Text provider temporarily paused after an earlier failure.");
+  try{
+    const result=await callAiProvider(env,provider,prompt,systemPrompt,temperature);
+    textProviderHealth.set(key,{status:"healthy",checkedAt:Date.now(),until:0,httpStatus:200});
+    return result;
+  }catch(error){
+    const status=Number(error?.status)||0;
+    const delay=status===401||status===403||status===402?30*60000:status===429?5*60000:status>=500||!status?60*1000:0;
+    textProviderHealth.set(key,{status:"degraded",checkedAt:Date.now(),until:Date.now()+delay,httpStatus:status});
+    // Do not return provider response bodies, tokens or endpoint details to clients.
+    throw providerFailure("TEXT_PROVIDER_FAILED",status,"Configured text provider failed"+(status?" (HTTP "+status+")":"")+".");
+  }
+}
+
 async function callAiProvider(env, provider, prompt, systemPrompt = null, temperature = 0.68) {
-  const baseUrl = String(provider.baseUrl || "https://api.openai.com/v1").replace(/\/$/, "");
+  const baseUrl = String(provider.baseUrl || "").replace(/\/$/, "");
+  if(baseUrl!==TEXT_PROVIDER_ALLOWED_ORIGIN+"/openai/v1"||!provider.model)throw providerFailure("TEXT_PROVIDER_NOT_ELIGIBLE",0,"Text endpoint or model is not explicitly allowed.");
   const endpoint = baseUrl + "/chat/completions";
   const headers = {
     "authorization": "Bearer " + provider.apiKey,
     "content-type": "application/json"
   };
-  const model = provider.model || "gpt-4o-mini";
+  const model = provider.model;
   const defaultSystemPrompt = "You are an expert YouTube storyteller, documentary writer, voice-over script editor, and metadata strategist. Write vivid, natural English that sounds like a skilled human narrator speaking to one person, not an essay being read aloud. Prioritize clear breath groups, effortless pronunciation, varied cadence, and emotional authenticity. Avoid repetitive wording, generic AI phrases, filler, fake suspense, and unsupported claims. Silently revise awkward sentences before returning. Optimize for viewer satisfaction and honest discoverability. Return one valid JSON object only; no markdown fences or commentary.";
   const messages = [
     { role: "system", content: systemPrompt || defaultSystemPrompt },
@@ -317,12 +368,12 @@ async function callAiProvider(env, provider, prompt, systemPrompt = null, temper
     return await requestJson(true);
   } catch (firstError) {
     const message = String(firstError.message || firstError);
-    const retryable = firstError.status === 400 || /failed_generation|json|invalid script format|no script content|response_format/i.test(message);
+    const retryable = (!firstError.status||firstError.status===400)&&/failed_generation|json|invalid script format|no script content|response_format/i.test(message);
     if (!retryable) throw firstError;
     try {
       return await requestJson(false, 6000);
     } catch (retryError) {
-      throw new Error("AI could not produce a valid script JSON after retry. First attempt: " + message.slice(0, 240) + " | Retry: " + String(retryError.message || retryError).slice(0, 240));
+      throw providerFailure("TEXT_PROVIDER_INVALID_RESPONSE",retryError.status||0,"AI could not produce valid JSON after one bounded retry.");
     }
   }
 }
@@ -366,35 +417,23 @@ async function generateScriptWithProviders(env, project, continuation = null) {
       "CONTINUITY RULES: Open on the same moment, place and action where the previous episode ended. Carry forward unresolved actions and emotional stakes. Do not repeat the opening, summarize the previous episode, change character identities, outfits or visual world without story reason, or resolve the cliffhanger immediately. Advance the plot naturally. Make the final scene lead clearly into a possible next episode. Return updated series_summary, character_bible and ending_state for the next continuation."
     ] : [])
   ].join("\n");
-  const primary = {
-    apiKey: env.AI_API_KEY,
-    baseUrl: env.AI_BASE_URL,
-    model: env.AI_MODEL
-  };
-  const fallback = {
-    apiKey: env.AI_FALLBACK_API_KEY,
-    baseUrl: env.AI_FALLBACK_BASE_URL,
-    model: env.AI_FALLBACK_MODEL
-  };
-  let firstError;
-  if (primary.apiKey) {
-    try { return { script: await callAiProvider(env, primary, prompt), provider: "primary", model: primary.model || "gpt-4o-mini" }; }
-    catch (error) { firstError = error; }
+  const providers=getTextProviderRegistry(env).filter(p=>p.state==="eligible");
+  if(!providers.length)throw providerFailure("TEXT_PROVIDER_NOT_ELIGIBLE",0,"No eligible text provider is configured.");
+  let lastError;
+  for(const provider of providers){
+    try{return {script:await runTextProvider(env,provider,prompt),provider:provider.name,model:provider.model};}
+    catch(error){
+      lastError=error;
+      // Do not use fallback to circumvent billing, authentication or rate limits.
+      if([401,402,403,429].includes(error?.status))throw error;
+    }
   }
-  if (fallback.apiKey) {
-    try { return { script: await callAiProvider(env, fallback, prompt), provider: "fallback", model: fallback.model || "configured fallback model" }; }
-    catch (error) { throw new Error("Primary and fallback AI providers failed. " + (firstError?.message || "") + " " + error.message); }
-  }
-  if (firstError) throw firstError;
-  throw new Error("AI provider is not configured. Add AI_API_KEY and AI_MODEL to Worker secrets/variables.");
+  throw lastError||providerFailure("TEXT_PROVIDER_FAILED",0,"Text providers unavailable.");
 }
 
 async function translateSubtitleCues(env, cues) {
   if (!Array.isArray(cues) || !cues.length) return { cues: [], provider: "none", model: null };
-  const providers = [
-    { name: "primary", apiKey: env.AI_API_KEY, baseUrl: env.AI_BASE_URL, model: env.AI_MODEL },
-    { name: "fallback", apiKey: env.AI_FALLBACK_API_KEY, baseUrl: env.AI_FALLBACK_BASE_URL, model: env.AI_FALLBACK_MODEL }
-  ].filter(provider => provider.apiKey);
+  const providers = getTextProviderRegistry(env).filter(provider => provider.state === "eligible");
   if (!providers.length) {
     throw new Error("Bahasa Indonesia subtitle translation is unavailable. Configure AI_API_KEY and AI_MODEL on the FacelessLab Worker.");
   }
@@ -423,11 +462,12 @@ async function translateSubtitleCues(env, cues) {
     let lastError = null;
     for (const provider of providers) {
       try {
-        result = await callAiProvider(env, provider, prompt, systemPrompt, 0.18);
+        result = await runTextProvider(env, provider, prompt, systemPrompt, 0.18);
         usedProvider = provider;
         break;
       } catch (error) {
         lastError = error;
+        if([401,402,403,429].includes(error?.status))throw error;
       }
     }
     if (!result) {
@@ -480,7 +520,7 @@ async function processScriptQueueMessage(message, env) {
  }catch(error){
   const detail=String(error?.message||error).slice(0,500),attempts=Number(message.attempts||1);
   console.error(JSON.stringify({event:"background_script_attempt_failed",generation_id:generationId,attempts,error:detail}));
-  if(attempts>=3){
+  if(attempts>=3||error?.code==="TEXT_PROVIDER_NOT_ELIGIBLE"||error?.code==="TEXT_PROVIDER_COOLDOWN"||[401,402,403,429].includes(error?.status)){
    await env.DB.prepare("UPDATE generations SET status='failed',error_message=?,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(detail,generationId,userId).run();
    await env.DB.prepare("UPDATE projects SET status='failed',updated_at=unixepoch() WHERE id=? AND user_id=?").bind(projectId,userId).run();
    message.ack();
@@ -1112,6 +1152,10 @@ async function handle(request, env) {
             records, errors: billable.errors
           }
         });
+      }
+
+      if (path === "/api/admin/ai-providers" && method === "GET") {
+        return json({ok:true,providers:providerSnapshot(env),policy:"explicit-groq-endpoint; fallback disabled unless enabled; no live inference probe",health_scope:"worker-isolate; observed requests only",billing_note:"Endpoint eligibility does not guarantee free usage. Verify provider account plan and quota separately."});
       }
 
       if (path === "/api/admin/ai-usage-settings" && method === "POST") {
@@ -2478,7 +2522,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider };
 
 export default {
   async queue(batch, env) {
