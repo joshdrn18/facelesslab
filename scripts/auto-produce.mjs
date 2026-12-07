@@ -16,7 +16,11 @@ let publishAt=null;
 if(mode==='public'){
  if(!['12','20'].includes(slot))throw new Error('Public run requires an explicit WIB publishing slot');
  const utc=new Date();utc.setUTCHours(Number(slot)-7,0,0,0);publishAt=utc;
- if(publishAt.getTime()-Date.now()<120000||publishAt.getTime()-Date.now()>90*60000)throw new Error('Publishing window missed or invalid; skip rather than upload late');
+ const remainingMs=publishAt.getTime()-Date.now();
+ if(remainingMs<120000||remainingMs>90*60000){
+  console.log('::notice::Production skipped: outside authorized publishing window; target='+publishAt.toISOString()+' remainingMs='+remainingMs+'. No upload queued.');
+  process.exit(0);
+ }
 }
 let token,browser,workdir,returnAudit=false;
 async function api(path,method='GET',body){
