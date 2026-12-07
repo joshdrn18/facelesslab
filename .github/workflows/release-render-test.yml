@@ -29,7 +29,7 @@ jobs:
           FACELESSLAB_PASSWORD: ${{ secrets.FACELESSLAB_PASSWORD }}
         run: |
           node --input-type=module <<'NODE'
-          import {mkdtemp,rm,appendFileSync} from 'node:fs/promises';
+          import {mkdtemp,rm,appendFile} from 'node:fs/promises';
           import {tmpdir} from 'node:os';
           import {join} from 'node:path';
           import {renderSavedEpisode} from './scripts/render-saved-episode.mjs';
@@ -71,7 +71,7 @@ jobs:
             const qc=inspectMedia(output,{width:720,height:1280,fps:30});
             const report={episode:21,render,qc,noInference:true,noBackupWrite:true,noPublishing:true};
             console.log(JSON.stringify(report));
-            await appendFileSync(process.env.GITHUB_STEP_SUMMARY,'### Real saved media test\n\n'+JSON.stringify(report,null,2)+'\n');
+            await appendFile(process.env.GITHUB_STEP_SUMMARY,'### Real saved media test\n\n'+JSON.stringify(report,null,2)+'\n');
             if(!qc.passed)throw Error('Real media QC failed: '+qc.errors.join(', '));
           }finally{if(dir)await rm(dir,{recursive:true,force:true});if(token)await auth('/api/auth/logout',{}).catch(()=>{});}
           NODE
