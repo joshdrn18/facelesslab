@@ -4,7 +4,7 @@ import { mkdtemp,rm,stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { allocateSceneFrames,cameraFilter,buildCaptionAss,renderCinematic,sceneDirection,transitionFrames,AUDIO_MASTER_FILTER } from '../scripts/native-cinematic-render.mjs';
+import { allocateSceneFrames,cameraFilter,buildCaptionAss,renderCinematic,sceneDirection,transitionFrames,AUDIO_MASTER_FILTER,sceneMotion,sceneGrade } from '../scripts/native-cinematic-render.mjs';
 
 test('scene frames cover exact total without gaps or rounding drift',()=>{
   for(const fps of [24,30]){
@@ -60,4 +60,16 @@ test('caption fade is generated internally and audio mastering target is bounded
  const ass=buildCaptionAss([{start:0,end:1,text:'Caption'}],1,720,1280);
  assert.ok(ass.includes(String.raw`{\fad(70,70)}`));
  assert.equal(AUDIO_MASTER_FILTER,'loudnorm=I=-16:TP=-1.5:LRA=7,aresample=48000');
+});
+
+test('camera pacing changes motion strength without changing scene length',()=>{
+ assert.equal(sceneMotion({visual_prompt:'Running chase'},150,30,'cinematic'),'dynamic');
+ assert.equal(sceneMotion({visual_prompt:'Quiet intimate moment'},150,30,'cinematic'),'gentle');
+ assert.equal(sceneMotion({visual_prompt:'Running chase'},30,30,'cinematic'),'gentle');
+ assert.equal(sceneMotion({visual_prompt:'Running chase'},150,30,'off'),'off');
+ assert.match(sceneGrade('anime'),/saturation=1.035/);
+});
+test('caption emphasis uses internal ASS tags without trusting external markup',()=>{
+ const ass=buildCaptionAss([{start:0,end:1,text:'The hidden station'}],1,720,1280);
+ assert.ok(ass.includes(String.raw`{\c&H00D7FF&}hidden{\c&HFFFFFF&}`));
 });
