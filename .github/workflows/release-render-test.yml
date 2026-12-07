@@ -1,0 +1,73 @@
+name: FacelessLab RC1 Saved Media Test
+on:
+  push:
+    branches: ['upgrade/phase-1-safety']
+    paths: ['.github/workflows/release-render-test.yml']
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify native media tools
+        run: |
+          command -v ffmpeg
+          command -v ffprobe
+          ffmpeg -hide_banner -filters | grep -E '[[:space:]]ass[[:space:]]'
+      - name: Render published Part 21 from saved assets only
+        env:
+          FACELESSLAB_EMAIL: ${{ secrets.FACELESSLAB_EMAIL }}
+          FACELESSLAB_PASSWORD: ${{ secrets.FACELESSLAB_PASSWORD }}
+        run: |
+          node --input-type=module <<'NODE'
+          import {mkdtemp,rm,appendFileSync} from 'node:fs/promises';
+          import {tmpdir} from 'node:os';
+          import {join} from 'node:path';
+          import {renderSavedEpisode} from './scripts/render-saved-episode.mjs';
+          import {inspectMedia} from './scripts/media-quality-inspector.mjs';
+          const base='https://facelesslab-api.joshdrn18.workers.dev',id='f0e787d4-8084-44f5-9f45-3888c2e7b256';
+          let token,dir;
+          const get=async path=>{
+            const r=await fetch(base+path,{headers:{authorization:'Bearer '+token},signal:AbortSignal.timeout(30000)});
+            if(!r.ok)throw Error('Read failed '+path+' HTTP '+r.status);
+            return r.json();
+          };
+          const auth=async(path,body)=>{
+            const r=await fetch(base+path,{method:'POST',headers:{'content-type':'application/json',...(token?{authorization:'Bearer '+token}:{})},body:JSON.stringify(body),signal:AbortSignal.timeout(30000)});
+            if(!r.ok)throw Error('Session operation failed HTTP '+r.status);
+            return r.json();
+          };
+          try{
+            token=(await auth('/api/auth/login',{email:process.env.FACELESSLAB_EMAIL,password:process.env.FACELESSLAB_PASSWORD})).token;
+            if(!token)throw Error('Login failed');
+            const health=await get('/api/admin/publishing/health');
+            if(health.paused!==true)throw Error('Release publishing hold missing');
+            const project=(await get('/api/projects')).projects?.find(p=>p.id===id&&Number(p.episode_number)===21);
+            if(!project)throw Error('Expected saved Part 21 not found');
+            const root='/api/projects/'+id;
+            const [scriptState,voice,visuals,subtitles]=await Promise.all(['script','voice','visuals','subtitles'].map(p=>get(root+'/'+p)));
+            const download=async(path,max)=>{
+              if(!path.startsWith(root+'/'))throw Error('Unexpected media path');
+              const r=await fetch(base+path,{headers:{authorization:'Bearer '+token},signal:AbortSignal.timeout(90000)});
+              if(!r.ok||!r.body)throw Error('Media read failed '+r.status);
+              const size=Number(r.headers.get('content-length')||0);
+              if(size>max)throw Error('Media exceeds limit');
+              const reader=r.body.getReader(),chunks=[];let total=0;
+              try{for(;;){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>max){await reader.cancel();throw Error('Media exceeds limit');}chunks.push(Buffer.from(value));}}finally{reader.releaseLock();}
+              if(!total||(size&&size!==total))throw Error('Media length mismatch');
+              return Buffer.concat(chunks,total);
+            };
+            dir=await mkdtemp(join(tmpdir(),'fl-release-render-'));const output=join(dir,'part21.mp4');
+            const render=await renderSavedEpisode({projectId:id,scriptState,voice,visuals,subtitles,workdir:dir,outputPath:output,download});
+            const qc=inspectMedia(output,{width:720,height:1280,fps:30});
+            const report={episode:21,render,qc,noInference:true,noBackupWrite:true,noPublishing:true};
+            console.log(JSON.stringify(report));
+            await appendFileSync(process.env.GITHUB_STEP_SUMMARY,'### Real saved media test\n\n'+JSON.stringify(report,null,2)+'\n');
+            if(!qc.passed)throw Error('Real media QC failed: '+qc.errors.join(', '));
+          }finally{if(dir)await rm(dir,{recursive:true,force:true});if(token)await auth('/api/auth/logout',{}).catch(()=>{});}
+          NODE
