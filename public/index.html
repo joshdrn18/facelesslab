@@ -677,6 +677,12 @@ input:disabled,select:disabled,textarea:disabled{opacity:.62;cursor:not-allowed}
 
 /* Admin — better hierarchy without touching controls or permissions */
 #adminPanel{padding:22px;border-color:var(--panel-edge)}
+#commandCenter{margin:16px 0 20px;padding:20px;border:1px solid rgba(161,138,255,.28);border-radius:16px;background:linear-gradient(140deg,rgba(36,36,66,.5),rgba(13,19,30,.98))}
+.cc-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.cc-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:14px}
+.cc-card{padding:14px;background:rgba(8,13,24,.55);border:1px solid var(--panel-edge);border-radius:12px;min-width:0}
+.cc-card h4{margin:0 0 10px;font-size:14px}.cc-row{display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px solid rgba(145,160,190,.10);font-size:12px;overflow-wrap:anywhere}.cc-row:last-child{border:0}.cc-meter{height:6px;border-radius:5px;background:rgba(145,160,190,.16);overflow:hidden;margin:4px 0 10px}.cc-meter span{height:100%;display:block;background:#a18aff;border-radius:5px}.cc-meter.warn span{background:#f3b75c}.cc-meter.stop span{background:#ef707a}
+@media(max-width:700px){#commandCenter{padding:12px}.cc-grid{grid-template-columns:1fr}}
 #adminPanel>.sectionhead{padding-bottom:14px;border-bottom:1px solid var(--panel-edge)}
 #adminPanel>.sectionhead h3{font-size:18px}
 #adminPanel>.admin-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:16px 0}
@@ -1195,6 +1201,13 @@ textarea{line-height:1.65}
   </section>
   <section id="adminPanel" class="panel billing-panel" style="display:none">
    <div class="sectionhead"><div><h3>Admin control center</h3><p class="muted">Manage members, monitor workspace activity and control points.</p></div><span class="status">Administrator</span></div>
+   <section id="commandCenter" aria-labelledby="commandCenterTitle">
+    <div class="cc-head"><div><span class="content-label">OPERATIONS · COMMAND CENTER 2.0</span><h3 id="commandCenterTitle" style="margin:6px 0">Production control</h3><p class="muted" style="font-size:11px;margin:0">Stored operational records · no AI calls or billing probes on refresh.</p></div><button class="secondary" id="ccRefresh" type="button">↻ Refresh snapshot</button></div>
+    <p class="muted" id="ccNotice" role="status" aria-live="polite">Not checked.</p>
+    <div id="ccControls" class="cc-card"></div>
+    <div class="cc-grid" id="ccGrid"></div>
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:14px"><button class="secondary" id="ccRecover" type="button" disabled>Check stale upload statuses</button><small class="muted">Status checks only · max 5 · never reuploads.</small></div>
+   </section>
    <div class="admin-metrics">
     <article class="stat"><span>Total members</span><strong id="adminMembersTotal">—</strong></article>
     <article class="stat"><span>Active accounts</span><strong id="adminMembersActive">—</strong></article>
@@ -1591,9 +1604,50 @@ async function refreshAdminAiUsage(){
   $("aiUsageMembers").innerHTML='<div class="empty">'+escapeHtml(error.message||"AI usage data unavailable.")+'</div>';
  }finally{if(button){button.disabled=false;button.textContent="↻ Refresh";}}
 }
+let ccLoading=false;
+async function refreshCommandCenter(){
+ if(currentUser?.role!=="admin"||ccLoading)return;
+ ccLoading=true;
+ const notice=$("ccNotice"),grid=$("ccGrid"),controls=$("ccControls"),button=$("ccRefresh"),recover=$("ccRecover");
+ button.disabled=true;recover.disabled=true;notice.textContent="Reading operational snapshot…";
+ const label=x=>escapeHtml(String(x||"unknown").replaceAll("_"," "));
+ const count=x=>typeof x==="number"&&Number.isFinite(x)?x.toLocaleString():"Unavailable";
+ const row=(k,v)=>'<div class="cc-row"><span>'+label(k)+'</span><strong>'+escapeHtml(String(v))+'</strong></div>';
+ const groups=x=>Array.isArray(x)&&x.length?x.map(v=>row([v.stage,v.status].filter(Boolean).join(" · "),count(v.count))).join(""):'<p class="muted">No records returned.</p>';
+ const card=(title,section,body)=>'<section class="cc-card"><h4>'+escapeHtml(title)+'</h4>'+(section?.available===true?body():'<p class="muted">Unavailable — check connection or migration.</p>')+'</section>';
+ const meter=(name,val,max)=>{
+  if(!Number.isFinite(val)||!Number.isFinite(max)||max<=0)return row(name,"Unavailable");
+  const pct=Math.min(100,Math.max(0,val/max*100));
+  return row(name,count(val)+" / "+count(max))+'<div class="cc-meter '+(pct>=100?"stop":pct>=80?"warn":"")+'" role="progressbar" aria-label="'+escapeHtml(name)+'" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+Math.round(pct)+'"><span style="width:'+pct.toFixed(1)+'%"></span></div>';
+ };
+ try{
+  const d=await api("/api/admin/command-center");
+  if(currentUser?.role!=="admin")return;
+  controls.innerHTML='<h4>Safety controls</h4>'+row("Publishing pause",d.controls?.publishing_paused===true?"PAUSED":d.controls?.publishing_paused===false?"Not paused":"Unavailable")+row("Automatic status recovery",d.controls?.status_recovery_enabled===true?"Enabled":"Not enabled")+row("Public research",d.controls?.public_research_configured===true?"Configured":"Not configured")+'<p class="muted" style="font-size:11px">Pause configuration is read-only here; change it in Worker settings. In-flight uploads are not cancelled.</p>';
+  const b=d.budget||{},p=d.publishing||{},prod=d.production||{};
+  grid.innerHTML=card("Production stages · last 24h",prod,()=>groups(prod.stages))+
+   card("Production schedules",prod,()=>groups(prod.schedules)+ '<h4 style="margin-top:12px">Recent failures</h4>'+groups(prod.recent_failures))+
+   card("Publishing queue",p,()=>groups(p.statuses)+row("Uncertain uploads",count(p.uncertain))+row("Stalled jobs",count(p.stalled))+row("Next scheduled",p.next_scheduled_at?new Date(p.next_scheduled_at*1000).toLocaleString():"None recorded"))+
+   card("AI provider health",d.providers,()=>Array.isArray(d.providers.items)&&d.providers.items.length?d.providers.items.map(v=>row(v.name+" · "+(v.model||"No model"),v.configuration+" / "+v.health)+row("Last observation",v.last_checked_at||"Unknown")).join(""):'<p class="muted">No providers returned.</p>')+
+   card("Workers AI · local guard",b,()=>b.workers_ai?meter("Requests",b.workers_ai.requests,b.workers_ai.request_cap)+meter("TTS characters",b.workers_ai.tts_characters,b.workers_ai.tts_cap)+meter("Conservative neurons",b.workers_ai.guard_neurons,b.workers_ai.neuron_cap):'<p class="muted">No daily guard record yet.</p>')+
+   card("Text AI · local reservations",b,()=>b.text_ai?meter("Requests",b.text_ai.requests,b.text_ai.request_cap)+meter("Completion tokens",b.text_ai.completion_tokens,b.text_ai.token_cap):'<p class="muted">No daily budget record yet.</p>')+
+   card("Editorial backlog",d.editorial,()=>groups(d.editorial.statuses));
+  notice.textContent="Snapshot: "+new Date(d.checked_at).toLocaleString()+" · UTC budget day "+(b.utc_date||"unavailable")+". Local reservations are not actual billed charges.";
+  recover.disabled=p.available!==true;
+ }catch(error){grid.textContent="Operational data unavailable.";controls.textContent="Control configuration unavailable.";notice.textContent=error.message||"Snapshot failed.";}
+ finally{ccLoading=false;button.disabled=false;}
+}
+$("ccRefresh")?.addEventListener("click",refreshCommandCenter);
+$("ccRecover")?.addEventListener("click",async()=>{
+ if(currentUser?.role!=="admin"||!confirm("Queue up to five stale provider status checks? No new upload will be started."))return;
+ const b=$("ccRecover");b.disabled=true;
+ try{const d=await api("/api/admin/publishing/recover-status",{method:"POST",body:"{}"});await refreshCommandCenter();$("ccNotice").textContent="Queued "+Number(d.queued||0)+" status-only checks. Refresh for updated records.";}
+ catch(error){$("ccNotice").textContent=error.message;b.disabled=false;}
+});
 async function refreshAdminPanel(){
  if(currentUser?.role!=="admin")return;
  $("adminNotice").textContent="Loading admin workspace…";
+ refreshCommandCenter().catch(()=>{});
  try{
   const data=await api("/api/admin/overview");
   const s=data.stats||{};
