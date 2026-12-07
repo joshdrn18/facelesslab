@@ -496,6 +496,52 @@ async function imageFingerprint(bytes){
  return Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("");
 }
 
+const CONTENT_INTELLIGENCE_VERSION="channel-opportunity-v1";
+function buildContentIntelligence(videos,daily,periodEnd){
+ const metric=v=>typeof v==="number"&&Number.isFinite(v)&&v>=0?v:null;
+ const unique=new Map();
+ for(const v of Array.isArray(videos)?videos:[]){
+  const id=String(v?.video_id||"").trim(),title=String(v?.title||"").trim().slice(0,160),views=metric(v?.views);
+  if(!id||!title||/^(YouTube video|Untitled video)$/i.test(title)||views===null||views<1||unique.has(id))continue;
+  const interactions=[v.likes,v.comments,v.shares].map(metric);
+  const subs=metric(v.subscribers_gained);
+  unique.set(id,{video_id:id,title,views,interactions:interactions.every(x=>x!==null)?interactions.reduce((a,b)=>a+b,0):null,subs});
+ }
+ const rows=[...unique.values()].sort((a,b)=>b.views-a.views).slice(0,10);
+ const baseline=rows.length?rows.map(v=>v.views).sort((a,b)=>a-b)[Math.floor(rows.length/2)]:null;
+ const sum=rows.reduce((a,v)=>a+v.views,0);
+ const allEngagement=rows.length>0&&rows.every(v=>v.interactions!==null);
+ const baselineRate=allEngagement&&sum?rows.reduce((a,v)=>a+v.interactions,0)/sum:null;
+ const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+ const ideas=rows.map(v=>{
+  const viewsScore=clamp(50+25*Math.log2(v.views/baseline),0,100);
+  const rate=v.interactions===null?null:v.interactions/v.views;
+  // Prior shrinks small-sample interaction rates toward observed cohort mean.
+  const adjusted=rate===null||baselineRate===null?null:(v.interactions+200*baselineRate)/(v.views+200);
+  const engagementScore=adjusted===null||baselineRate<=0?null:clamp(50+25*Math.log2(Math.max(.01,adjusted/baselineRate)),0,100);
+  const score=Math.round(engagementScore===null?viewsScore:.75*viewsScore+.25*engagementScore);
+  const confidence=rows.length>=5&&v.views>=500?"moderate":"limited";
+  const serial=/\b(?:part|episode|ep)\s*[-:#]?\s*\d+\b/i.test(v.title);
+  const angle=serial?"Continue with a new consequential story beat":"Explore a distinct unanswered question";
+  return {source_video_id:v.video_id,source_title:v.title,title:angle+": "+v.title,score,confidence,views:v.views,engagement_rate:rate===null?null:Number((rate*100).toFixed(2)),subscribers_gained:v.subs,
+   brief:"Use the existing video '"+v.title+"' as a topic signal, not material to copy. "+(serial?"Continue only from the newest approved episode and preserve established characters. Develop a genuinely new conflict or consequence; do not repeat the source episode or invent an episode number.":"Choose a distinct related question and verify factual claims with reliable sources before scripting.")+" Start with a concrete hook, establish stakes, develop three new beats and provide a meaningful payoff. Use original narration and visual assets."};
+ }).sort((a,b)=>b.score-a.score||b.views-a.views).slice(0,3);
+ const byDate=new Map();
+ for(const d of Array.isArray(daily)?daily:[]){
+  if(/^\d{4}-\d{2}-\d{2}$/.test(String(d?.date||""))&&metric(d.views)!==null)byDate.set(d.date,d.views);
+ }
+ const end=Date.parse(String(periodEnd||"")+"T00:00:00Z");
+ let momentum=null;
+ if(Number.isFinite(end)){
+  const dates=Array.from({length:14},(_,i)=>new Date(end-(13-i)*86400000).toISOString().slice(0,10));
+  if(dates.every(d=>byDate.has(d))){
+   const older=dates.slice(0,7).reduce((n,d)=>n+byDate.get(d),0),recent=dates.slice(7).reduce((n,d)=>n+byDate.get(d),0);
+   momentum={previous_7d_views:older,recent_7d_views:recent,change_percent:older>0?Number(((recent-older)/older*100).toFixed(1)):null,period_end:periodEnd};
+  }
+ }
+ return {version:CONTENT_INTELLIGENCE_VERSION,source:"own_channel_top_video_cohort",cohort_size:rows.length,median_views:baseline,momentum,ideas,limitations:"Relative heuristic among returned top videos, not a viral probability or external trend. Reporting delays, video age and missing retention metrics may affect ranking."};
+}
+
 async function generateScriptWithProviders(env, project, continuation = null) {
   const targetSeconds = Number(project.duration_seconds) || 45;
   const targetWords = Math.round(targetSeconds * 2.25);
@@ -1752,7 +1798,10 @@ async function handle(request, env) {
           if(videoResponse.ok)for(const item of videoData.items||[])titles[item.id]=item.snippet?.title||"Untitled video";
         }
         const sum=totals[0]||{},n=k=>Math.max(0,Number(sum[k]||0)),views=n("views"),likes=n("likes"),comments=n("comments"),shares=n("shares");
-        return json({ok:true,source:"youtube_analytics_api",range,start_date:startDate,end_date:endDate,totals:{views,likes,comments,shares,subscribers_gained:n("subscribersGained"),engagement_rate:views?Number(((likes+comments+shares)/views*100).toFixed(2)):0},daily:daily.map(d=>({date:String(d.day||""),views:Number(d.views||0),likes:Number(d.likes||0),comments:Number(d.comments||0),subscribers_gained:Number(d.subscribersGained||0)})),top_videos:top.map(v=>({video_id:String(v.video||""),title:titles[String(v.video||"")]||"YouTube video",views:Number(v.views||0),likes:Number(v.likes||0),comments:Number(v.comments||0),shares:Number(v.shares||0),subscribers_gained:Number(v.subscribersGained||0)})),checked_at:new Date().toISOString()});
+        const observed=value=>value!==null&&value!==undefined&&value!==""&&Number.isFinite(Number(value))&&Number(value)>=0?Number(value):null;
+        const dailyRows=daily.map(d=>({date:String(d.day||""),views:observed(d.views),likes:observed(d.likes),comments:observed(d.comments),subscribers_gained:observed(d.subscribersGained)}));
+        const topVideos=top.map(v=>({video_id:String(v.video||""),title:titles[String(v.video||"")]||"YouTube video",views:observed(v.views),likes:observed(v.likes),comments:observed(v.comments),shares:observed(v.shares),subscribers_gained:observed(v.subscribersGained)}));
+        return json({ok:true,source:"youtube_analytics_api",range,start_date:startDate,end_date:endDate,totals:{views,likes,comments,shares,subscribers_gained:n("subscribersGained"),engagement_rate:views?Number(((likes+comments+shares)/views*100).toFixed(2)):0},daily:dailyRows,top_videos:topVideos,content_intelligence:buildContentIntelligence(topVideos,dailyRows,endDate),checked_at:new Date().toISOString()});
       }catch(error){return json({ok:false,error:String(error?.message||error).slice(0,500),range,start_date:startDate,end_date:endDate},502);}
     }
     const connectMatch=path.match(new RegExp("^/api/publishing/connect/(youtube|tiktok)$"));
@@ -2616,7 +2665,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, imageMime, imageFingerprint };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, imageMime, imageFingerprint, buildContentIntelligence };
 
 export default {
   async queue(batch, env) {
