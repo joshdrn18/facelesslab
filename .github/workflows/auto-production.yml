@@ -25,7 +25,30 @@ jobs:
           node-version: '22'
       - name: Check runner syntax
         run: node --check scripts/auto-produce.mjs
+      - name: Check authorized publishing window
+        id: window
+        env:
+          EVENT: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+          PAUSED: ${{ vars.FACELESSLAB_PAUSE }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync } from 'node:fs';
+          let proceed = true;
+          if (process.env.EVENT === 'schedule' && process.env.PAUSED !== 'true') {
+            const hours = {'0 4 * * *': 5, '0 12 * * *': 13};
+            const hour = hours[process.env.SCHEDULE];
+            if (hour === undefined) throw Error('Unrecognized authorized publishing schedule');
+            const target = new Date();
+            target.setUTCHours(hour, 0, 0, 0);
+            const remainingMs = target.getTime() - Date.now();
+            proceed = remainingMs >= 120000 && remainingMs <= 90 * 60000;
+            if (!proceed) console.log('::notice::Production skipped: authorized publishing window missed; target=' + target.toISOString() + '. No upload queued.');
+          }
+          appendFileSync(process.env.GITHUB_OUTPUT, 'proceed=' + proceed + '\n');
+          NODE
       - name: Validate configuration
+        if: steps.window.outputs.proceed == 'true'
         env:
           FACELESSLAB_EMAIL: ${{ secrets.FACELESSLAB_EMAIL }}
           FACELESSLAB_PASSWORD: ${{ secrets.FACELESSLAB_PASSWORD }}
@@ -60,7 +83,7 @@ jobs:
           } finally {if(token) await api('/api/auth/logout','POST',{}).catch(()=>{});}
           NODE
       - name: Install headless browser
-        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && vars.FACELESSLAB_PAUSE != 'true')
+        if: steps.window.outputs.proceed == 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && vars.FACELESSLAB_PAUSE != 'true'))
         run: |
           npm install --no-save --no-package-lock playwright@1.51.1
           npx playwright install --with-deps chromium
@@ -72,7 +95,7 @@ jobs:
         if: (github.event_name == 'push' && github.event.head_commit.message != 'Prepare FacelessLab Part 22 draft') || (github.event_name == 'schedule' && vars.FACELESSLAB_PAUSE == 'true')
         run: npm install --no-save --no-package-lock playwright@1.51.1
       - name: Run production
-        if: github.event_name != 'push' || github.event.head_commit.message != 'Prepare FacelessLab Part 22 draft'
+        if: steps.window.outputs.proceed == 'true' && (github.event_name != 'push' || github.event.head_commit.message != 'Prepare FacelessLab Part 22 draft')
         env:
           FACELESSLAB_EMAIL: ${{ secrets.FACELESSLAB_EMAIL }}
           FACELESSLAB_PASSWORD: ${{ secrets.FACELESSLAB_PASSWORD }}
