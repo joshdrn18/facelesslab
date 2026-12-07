@@ -56,6 +56,11 @@ const DEFAULT_AI_DAILY_REQUEST_LIMIT = 40;
 const FACELESSLAB_DAILY_AI_REQUEST_LIMIT = 80;
 const FACELESSLAB_DAILY_TTS_CHARACTER_LIMIT = 10000;
 const FACELESSLAB_ACCOUNT_NEURON_SOFT_STOP = 8000;
+// Aura-1: 1,363.64 Neurons per 1,000 characters; round upward conservatively.
+const FACELESSLAB_TTS_NEURONS_PER_CHARACTER = 1.364;
+function isAIQuotaStop(error) {
+  return ["AI_DAILY_LIMIT_REACHED","AI_DAILY_APP_LIMIT_REACHED","AI_DAILY_TTS_LIMIT_REACHED","AI_ACCOUNT_NEURON_SOFT_STOP","AI_ACCOUNT_USAGE_UNAVAILABLE","AI_ATOMIC_BUDGET_STOP"].includes(error?.code);
+}
 async function readAIUsageSettings(env) {
   await env.DB.prepare("INSERT OR IGNORE INTO ai_usage_settings (id,daily_request_limit,warning_percent) VALUES ('global',?,80)")
     .bind(DEFAULT_AI_DAILY_REQUEST_LIMIT).run();
@@ -100,7 +105,10 @@ async function fetchCloudflareAiAnalytics(env, startDate, endDate) {
     }
     const account=payload.data?.viewer?.accounts?.[0];
     if (!account) return {success:false,http_status:response.status,error:"Cloudflare Analytics returned no account. Check Account Analytics:Read permission."};
-    const groups=Array.isArray(account.aiInferenceAdaptiveGroups)?account.aiInferenceAdaptiveGroups:[];
+    const groups=account.aiInferenceAdaptiveGroups;
+    if(!Array.isArray(groups)||groups.length>=1000||groups.some(g=>!g?.dimensions?.date||typeof g?.sum?.totalNeurons!=="number"||!Number.isFinite(g.sum.totalNeurons)||g.sum.totalNeurons<0||typeof g.count!=="number"||!Number.isFinite(g.count)||g.count<0)){
+      return {success:false,http_status:response.status,error:"Cloudflare AI Analytics is incomplete, malformed or possibly truncated; quota guard requires verified totals."};
+    }
     const byDay={},byModel={};
     let totalNeurons=0,totalRequests=0;
     for (const group of groups) {
@@ -144,7 +152,8 @@ async function runTrackedAI(env, context, model, input) {
   const now=Math.floor(Date.now()/1000),utcDayStart=Math.floor(now/86400)*86400;
   const utcDate=new Date(now*1000).toISOString().slice(0,10);
   const eventId=crypto.randomUUID(),stage=String(context.stage||"unknown").slice(0,40);
-  const inputCharacters=Math.max(0,Number(context.input_characters||0));
+  const declaredCharacters=Number(context.input_characters||0);
+  const inputCharacters=Math.max(0,Number.isFinite(declaredCharacters)?Math.ceil(declaredCharacters):0,model==="@cf/deepgram/aura-1"?String(input?.text||"").length:0);
   const inputBytes=Math.max(0,Number(context.input_bytes||0));
   const analytics=await fetchCloudflareAiAnalytics(env,utcDate,utcDate);
   let baselineRequests=0,baselineNeurons=0;
@@ -164,12 +173,12 @@ async function runTrackedAI(env, context, model, input) {
   // Aura-1 costs 1,363.64 Neurons per 1,000 input characters; estimate the
   // request before inference so the 8,000-Neuron safety stop is respected.
   const usesWorkersAiNeurons=String(model||"").startsWith("@cf/");
-  const estimatedTtsNeurons=model==="@cf/deepgram/aura-1" ? inputCharacters*1.36364 : 0;
+  const estimatedTtsNeurons=model==="@cf/deepgram/aura-1" ? inputCharacters*FACELESSLAB_TTS_NEURONS_PER_CHARACTER : 0;
   const wouldCrossNeuronSafetyStop=baselineNeurons>=FACELESSLAB_ACCOUNT_NEURON_SOFT_STOP ||
     (estimatedTtsNeurons>0 && baselineNeurons+estimatedTtsNeurons>FACELESSLAB_ACCOUNT_NEURON_SOFT_STOP);
   // Fail closed when account-wide usage cannot be verified. Local request counts
   // do not cover other Workers using the same account or delayed inference data.
-  if (usesWorkersAiNeurons && !analytics.success) {
+  if (usesWorkersAiNeurons && (!analytics.success||!Number.isFinite(baselineNeurons)||baselineNeurons<0)) {
     const error = new Error("Workers AI paused: account Neuron usage could not be verified. Retry when Cloudflare Analytics is available.");
     error.code = "AI_ACCOUNT_USAGE_UNAVAILABLE";
     throw error;
@@ -186,61 +195,28 @@ async function runTrackedAI(env, context, model, input) {
       "UPDATE ai_usage_daily_counters SET analytics_requests=MAX(analytics_requests,?),analytics_neurons=MAX(analytics_neurons,?),updated_at=unixepoch() WHERE utc_date=?"
     ).bind(baselineRequests,baselineNeurons,utcDate).run();
   }
-  // The app cap is shared by non-admin members only. Admin calls remain logged
-  // and count against Cloudflare usage, but do not consume the member request cap.
-  let reservedMemberRequest=false;
-  if(!isAdmin){
-    const reservation=await env.DB.prepare(
-      "UPDATE ai_usage_daily_counters SET member_requests=member_requests+1,updated_at=unixepoch() "+
-      "WHERE utc_date=? AND (?=0 OR member_requests<?)"
-    ).bind(utcDate,settings.daily_request_limit,settings.daily_request_limit).run();
-    if(Number(reservation.meta?.changes||0)!==1){
-      const error=new Error("FacelessLab member Workers AI safety cap reached ("+settings.daily_request_limit+" non-admin model requests). Admin accounts are exempt from this app cap. Cloudflare's account-level Neuron allowance and model limits still apply.");
-      error.code="AI_DAILY_LIMIT_REACHED";throw error;
-    }
-    reservedMemberRequest=true;
+  // D1's single conditional UPDATE atomically reserves all counters; no
+  // concurrent request can pass using the same stale TTS balance.
+  const memberIncrement=isAdmin?0:1;
+  const ttsIncrement=(stage==="voice"||model==="@cf/deepgram/aura-1")?inputCharacters:0;
+  const reservation=await env.DB.prepare(
+    "UPDATE ai_usage_daily_counters SET member_requests=member_requests+?,faceless_requests=faceless_requests+1,tts_characters=tts_characters+?,updated_at=unixepoch() "+
+    "WHERE utc_date=? AND (?=0 OR ?=0 OR member_requests<?) AND faceless_requests<? AND tts_characters+?<=? "+
+    "AND (?=0 OR (analytics_neurons+(tts_characters+?)*?)<?)"
+  ).bind(memberIncrement,ttsIncrement,utcDate,memberIncrement,settings.daily_request_limit,settings.daily_request_limit,
+    FACELESSLAB_DAILY_AI_REQUEST_LIMIT,ttsIncrement,FACELESSLAB_DAILY_TTS_CHARACTER_LIMIT,
+    usesWorkersAiNeurons?1:0,ttsIncrement,FACELESSLAB_TTS_NEURONS_PER_CHARACTER,FACELESSLAB_ACCOUNT_NEURON_SOFT_STOP).run();
+  if(Number(reservation.meta?.changes||0)!==1){
+    const error=new Error("FacelessLab quota reservation denied: daily request, TTS character, or conservative Neuron safety budget reached. Try after UTC reset.");
+    error.code="AI_ATOMIC_BUDGET_STOP";throw error;
   }
-
-  // Count every FacelessLab inference, including admin calls. This is separate
-  // from Cloudflare's account-wide Neuron analytics and remains available if
-  // Analytics is delayed or temporarily unavailable.
-  let reservedFacelessRequest=false,reservedTtsCharacters=false;
-  const appReservation=await env.DB.prepare(
-    "UPDATE ai_usage_daily_counters SET faceless_requests=faceless_requests+1,updated_at=unixepoch() WHERE utc_date=? AND faceless_requests<?"
-  ).bind(utcDate,FACELESSLAB_DAILY_AI_REQUEST_LIMIT).run();
-  if(Number(appReservation.meta?.changes||0)!==1){
-    if(reservedMemberRequest) await env.DB.prepare("UPDATE ai_usage_daily_counters SET member_requests=MAX(0,member_requests-1),updated_at=unixepoch() WHERE utc_date=?").bind(utcDate).run().catch(()=>{});
-    const error=new Error("FacelessLab daily AI safety cap reached ("+FACELESSLAB_DAILY_AI_REQUEST_LIMIT+" total model calls across all accounts, including admins). Try again after the UTC daily reset.");
-    error.code="AI_DAILY_APP_LIMIT_REACHED";throw error;
-  }
-  reservedFacelessRequest=true;
-
-  if(stage==="voice" && inputCharacters>0){
-    const ttsReservation=await env.DB.prepare(
-      "UPDATE ai_usage_daily_counters SET tts_characters=tts_characters+?,updated_at=unixepoch() WHERE utc_date=? AND tts_characters+?<=?"
-    ).bind(inputCharacters,utcDate,inputCharacters,FACELESSLAB_DAILY_TTS_CHARACTER_LIMIT).run();
-    if(Number(ttsReservation.meta?.changes||0)!==1){
-      await env.DB.prepare("UPDATE ai_usage_daily_counters SET faceless_requests=MAX(0,faceless_requests-1),updated_at=unixepoch() WHERE utc_date=?").bind(utcDate).run().catch(()=>{});
-      if(reservedMemberRequest) await env.DB.prepare("UPDATE ai_usage_daily_counters SET member_requests=MAX(0,member_requests-1),updated_at=unixepoch() WHERE utc_date=?").bind(utcDate).run().catch(()=>{});
-      const error=new Error("FacelessLab daily voice limit reached ("+FACELESSLAB_DAILY_TTS_CHARACTER_LIMIT+" TTS characters). Try again after the UTC daily reset.");
-      error.code="AI_DAILY_TTS_LIMIT_REACHED";throw error;
-    }
-    reservedTtsCharacters=true;
-  }
-
   try{
     await env.DB.prepare("INSERT INTO ai_inference_events (id,user_id,project_id,generation_id,stage,model,status,input_characters,input_bytes) VALUES (?,?,?,?,?,?,'processing',?,?)")
       .bind(eventId,context.user_id,context.project_id||null,context.generation_id||null,stage,model,inputCharacters,inputBytes).run();
   }catch(insertError){
-    if(reservedTtsCharacters){
-      await env.DB.prepare("UPDATE ai_usage_daily_counters SET tts_characters=MAX(0,tts_characters-?),updated_at=unixepoch() WHERE utc_date=?").bind(inputCharacters,utcDate).run().catch(()=>{});
-    }
-    if(reservedFacelessRequest){
-      await env.DB.prepare("UPDATE ai_usage_daily_counters SET faceless_requests=MAX(0,faceless_requests-1),updated_at=unixepoch() WHERE utc_date=?").bind(utcDate).run().catch(()=>{});
-    }
-    if(reservedMemberRequest){
-      await env.DB.prepare("UPDATE ai_usage_daily_counters SET member_requests=MAX(0,member_requests-1),updated_at=unixepoch() WHERE utc_date=?").bind(utcDate).run().catch(()=>{});
-    }
+    // No provider inference was attempted. Release only this reservation.
+    await env.DB.prepare("UPDATE ai_usage_daily_counters SET member_requests=MAX(0,member_requests-?),faceless_requests=MAX(0,faceless_requests-1),tts_characters=MAX(0,tts_characters-?),updated_at=unixepoch() WHERE utc_date=?")
+      .bind(memberIncrement,ttsIncrement,utcDate).run().catch(()=>{});
     throw insertError;
   }
   const startedAt=Date.now();
@@ -591,7 +567,7 @@ async function processVoiceQueueMessage(message, env) {
  }catch(error){
   const detail=String(error?.message||error).slice(0,500),attempts=Number(message.attempts||1);
   console.error(JSON.stringify({event:"background_voice_attempt_failed",generation_id:generationId,attempts,error:detail}));
-  if(["AI_DAILY_LIMIT_REACHED","AI_DAILY_APP_LIMIT_REACHED","AI_DAILY_TTS_LIMIT_REACHED","AI_ACCOUNT_NEURON_SOFT_STOP","AI_ACCOUNT_USAGE_UNAVAILABLE","INVALID_VOICE_CHECKPOINT"].includes(error?.code)||attempts>=3){await env.DB.prepare("UPDATE generations SET status='failed',error_message=?,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(detail,generationId,userId).run();message.ack();}
+  if(isAIQuotaStop(error)||error?.code==="INVALID_VOICE_CHECKPOINT"||attempts>=3){await env.DB.prepare("UPDATE generations SET status='failed',error_message=?,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(detail,generationId,userId).run();message.ack();}
   else message.retry({delaySeconds:Math.min(60,attempts*15)});
  }
 }
@@ -1299,6 +1275,8 @@ async function handle(request, env) {
             requests: n(todayTotals?.requests),
             guard_requests: n(dailyCounter?.member_requests),
             guard_neurons: n(dailyCounter?.analytics_neurons),
+            conservative_tts_reserved_neurons: Math.ceil(n(dailyCounter?.tts_characters)*FACELESSLAB_TTS_NEURONS_PER_CHARACTER),
+            conservative_guard_neurons: Math.ceil(n(dailyCounter?.analytics_neurons)+n(dailyCounter?.tts_characters)*FACELESSLAB_TTS_NEURONS_PER_CHARACTER),
             faceless_requests: n(dailyCounter?.faceless_requests),
             faceless_request_cap: FACELESSLAB_DAILY_AI_REQUEST_LIMIT,
             tts_characters: n(dailyCounter?.tts_characters),
@@ -1320,7 +1298,7 @@ async function handle(request, env) {
           today_by_model: todayStages.results || [],
           last_7_days: dailyHistory.results || [],
           recent_inferences: recentInferences.results || [],
-          accounting_note: "FacelessLab pauses after 80 total daily model calls, 10,000 daily TTS characters, or when account-wide Workers AI analytics reaches 8,000 Neurons. Cloudflare Analytics may be delayed; other Workers and Pages projects still share the account allowance. Exact USD charges remain account-level billing data."
+          accounting_note: "FacelessLab atomically reserves daily model calls and TTS characters. The 8,000-Neuron guard conservatively adds all local TTS reservations to account Analytics (possible double counting). Non-TTS inference costs and other projects may not yet appear in Analytics. Exact USD charges remain account-level billing data."
         });
       }
 
@@ -1882,7 +1860,7 @@ async function handle(request, env) {
       }catch(error){
         await env.DB.prepare("UPDATE generations SET status='failed',error_message=?,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(String(error.message||error).slice(0,500),generationId,user.id).run();
         const message=String(error.message||"Character reference generation failed.");
-        return json({ok:false,error:message},error?.code==="AI_DAILY_LIMIT_REACHED"||/limit|quota|billing|exceeded/i.test(message)?429:502);
+        return json({ok:false,error:message},isAIQuotaStop(error)||/limit|quota|billing|exceeded/i.test(message)?429:502);
       }
     }
     const charactersMatch=path.match(/^\/api\/projects\/([a-f0-9-]+)\/characters$/i);
@@ -2057,6 +2035,7 @@ async function handle(request, env) {
             });
             bytes=await readImageResult(result);
           }catch(referenceError){
+            if(isAIQuotaStop(referenceError))throw referenceError;
             continuityFallback=String(referenceError.message||referenceError).slice(0,240);
             const fallbackResult=await runTrackedAI(env,{user_id:user.id,project_id:projectId,generation_id:generationId,stage:"visuals",input_characters:prompt.length},"@cf/black-forest-labs/flux-1-schnell",{prompt,steps:4});
             bytes=await readImageResult(fallbackResult);actualModel="@cf/black-forest-labs/flux-1-schnell";continuityMode="text-fallback";
@@ -2073,7 +2052,7 @@ async function handle(request, env) {
         return json({ok:true,generation_id:generationId,visual:{generation_id:generationId,...output}},201);      }catch(error){
         await env.DB.prepare("UPDATE generations SET status='failed',error_message=?,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(String(error.message||error).slice(0,500),generationId,user.id).run();
         const message=String(error.message||"Visual generation failed.");
-        return json({ok:false,error:message},error?.code==="AI_DAILY_LIMIT_REACHED"||/limit|quota|billing|exceeded/i.test(message)?429:502);
+        return json({ok:false,error:message},isAIQuotaStop(error)||/limit|quota|billing|exceeded/i.test(message)?429:502);
       }
     }
 
@@ -2299,7 +2278,7 @@ async function handle(request, env) {
       } catch (error) {
         await env.DB.prepare("UPDATE generations SET status='failed', error_message=?, updated_at=unixepoch() WHERE id=? AND user_id=?").bind(String(error.message || error).slice(0, 500), generationId, user.id).run();
         const message = String(error.message || "Speech recognition failed.");
-        return json({ ok: false, error: message }, error?.code==="AI_DAILY_LIMIT_REACHED"||/limit|quota|billing|credit|exceeded/i.test(message) ? 429 : 502);
+        return json({ ok: false, error: message }, isAIQuotaStop(error)||/limit|quota|billing|credit|exceeded/i.test(message) ? 429 : 502);
       }
     }
 
