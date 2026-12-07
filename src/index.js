@@ -601,6 +601,45 @@ async function runPublicResearch(env,input,fetcher=fetch,now=new Date()){
  return {source:"youtube_data_api_public_search",query:query.query,days:query.days,checked_at:now.toISOString(),quota_date:quotaDate,daily_research_cap:RESEARCH_DAILY_CAP,videos,limitations:"Search sample ordered by YouTube viewCount, not a comprehensive trend ranking. Duration <=180 seconds does not establish Shorts classification. Public lifetime counts do not reveal private retention, watch time or actual virality."};
 }
 
+function topicKey(value){
+ return String(value||"").normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+/gu)?.join(" ")||"";
+}
+function topicSimilarity(a,b){
+ const tokens=v=>new Set(topicKey(v).split(" ").filter(w=>w.length>2&&!["the","and","with","from","this","that","part","episode"].includes(w)&&!/^\d+$/.test(w)));
+ const x=tokens(a),y=tokens(b);
+ const union=new Set([...x,...y]);
+ return union.size?[...x].filter(w=>y.has(w)).length/union.size:0;
+}
+function inspectTopic(topic,existing){
+ const key=topicKey(topic),matches=[];
+ for(const row of existing||[]){
+  const prior=String(row.topic||row.title||"");
+  const exact=key===topicKey(prior);
+  const similarity=topicSimilarity(topic,prior);
+  if(exact||similarity>=.65)matches.push({topic:prior,exact,similarity:Number(similarity.toFixed(2))});
+ }
+ return {exact_duplicate:matches.some(m=>m.exact),related_topics:matches.sort((a,b)=>Number(b.exact)-Number(a.exact)||b.similarity-a.similarity).slice(0,5),note:"Lexical overlap only; not a copyright or factual originality determination."};
+}
+function draftHooks(topic,style){
+ const subject=String(topic||"").trim().slice(0,160);
+ return style==="anime"?[
+ "Open on a consequential decision in this story: "+subject+". Show the immediate stakes before explaining the background.",
+ "Begin with a visible reversal in "+subject+". Reveal its cause through the next three story beats.",
+ "Start at the newest approved cliffhanger for "+subject+". Advance the conflict rather than recapping."
+ ]:[
+ "Open with a verified surprising detail about "+subject+". Explain why it matters before the background.",
+ "Ask a specific unanswered question about "+subject+". Answer it with three sourced facts.",
+ "Contrast two documented outcomes related to "+subject+". Reveal the reason through evidence."
+ ];
+}
+function calendarInput(body,now=new Date()){
+ const date=String(body?.date||""),slot=Number(body?.slot);
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||![12,20].includes(slot))return null;
+ const stamp=Date.parse(date+"T"+String(slot).padStart(2,"0")+":00:00+07:00");
+ if(!Number.isFinite(stamp)||new Date(stamp+7*3600000).toISOString().slice(0,10)!==date||stamp<=now.getTime()||stamp>now.getTime()+90*86400000)return null;
+ return {date,slot,timezone:"Asia/Jakarta"};
+}
+
 async function generateScriptWithProviders(env, project, continuation = null) {
   const targetSeconds = Number(project.duration_seconds) || 45;
   const targetWords = Math.round(targetSeconds * 2.25);
@@ -1838,6 +1877,42 @@ async function handle(request, env) {
       return json({ok:false,error:"Unknown production schedule action."},404);
     }
 
+    // Editorial planning only: no project creation, AI inference, queue or publish side effects.
+    if(path==="/api/content/backlog"&&method==="GET"){
+      const rows=await env.DB.prepare("SELECT id,topic,hook,style,status,planned_date,planned_slot,updated_at FROM content_backlog WHERE user_id=? AND status<>'archived' ORDER BY CASE WHEN status='planned' THEN 0 ELSE 1 END,planned_date,planned_slot,updated_at DESC LIMIT 100").bind(user.id).all();
+      return json({ok:true,timezone:"Asia/Jakarta",items:rows.results||[]});
+    }
+    if(path==="/api/content/backlog"&&method==="POST"){
+      const body=await request.json().catch(()=>null),topic=String(body?.topic||"").replace(/\s+/g," ").trim(),style=String(body?.style||"anime");
+      const key=topicKey(topic);
+      if(topic.length<5||topic.length>200||!key||!["anime","storytelling"].includes(style))return json({ok:false,error:"Provide a 5–200 character topic and valid style."},400);
+      const existing=await env.DB.prepare("SELECT topic FROM content_backlog WHERE user_id=? ORDER BY updated_at DESC LIMIT 100").bind(user.id).all();
+      const history=await env.DB.prepare("SELECT topic FROM projects WHERE user_id=? ORDER BY created_at DESC LIMIT 100").bind(user.id).all();
+      const originality=inspectTopic(topic,[...(existing.results||[]),...(history.results||[])]);
+      const hooks=draftHooks(topic,style);
+      if(body?.preview===true)return json({ok:true,originality,hooks});
+      if(originality.exact_duplicate&&body?.acknowledge_duplicate!==true)return json({ok:false,error:"Topic already exists in recent history. Review before adding.",originality},409);
+      const hook=String(body?.hook||hooks[0]).trim();
+      if(!hook||hook.length>500)return json({ok:false,error:"Invalid hook brief."},400);
+      const claim=await env.DB.prepare("INSERT INTO content_backlog(id,user_id,topic,topic_key,hook,style) SELECT ?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM content_backlog WHERE user_id=? AND status<>'archived')<100 ON CONFLICT(user_id,topic_key) DO NOTHING").bind(crypto.randomUUID(),user.id,topic,key,hook,style,user.id).run();
+      if(Number(claim.meta?.changes||0)!==1)return json({ok:false,error:"Duplicate backlog topic or active backlog limit reached."},409);
+      return json({ok:true,originality,hooks},201);
+    }
+    const editorialMatch=path.match(/^\/api\/content\/backlog\/([a-f0-9-]{36})$/);
+    if(editorialMatch&&method==="PATCH"){
+      const body=await request.json().catch(()=>null),id=editorialMatch[1],action=body?.action;
+      let claim;
+      if(action==="archive"||action==="unplan"){
+        claim=await env.DB.prepare("UPDATE content_backlog SET status=?,planned_date=NULL,planned_slot=NULL,updated_at=unixepoch() WHERE id=? AND user_id=? AND status<>'archived'").bind(action==="archive"?"archived":"draft",id,user.id).run();
+      }else if(action==="plan"){
+        const input=calendarInput(body);
+        if(!input)return json({ok:false,error:"Choose a future 12:00 or 20:00 WIB slot within 90 days."},400);
+        claim=await env.DB.prepare("UPDATE OR IGNORE content_backlog SET status='planned',planned_date=?,planned_slot=?,updated_at=unixepoch() WHERE id=? AND user_id=? AND status<>'archived'").bind(input.date,input.slot,id,user.id).run();
+      }else return json({ok:false,error:"Invalid editorial action."},400);
+      if(Number(claim.meta?.changes||0)!==1)return json({ok:false,error:"Item unavailable or editorial slot already occupied."},409);
+      return json({ok:true,editorial_only:true});
+    }
+
     if(path==="/api/publishing/youtube/analytics"&&method==="GET"){
       const connection=await env.DB.prepare("SELECT * FROM social_connections WHERE user_id=? AND platform='youtube' AND status='active' ORDER BY updated_at DESC LIMIT 1").bind(user.id).first();
       if(!connection)return json({ok:false,error:"Connect your YouTube channel first."},409);
@@ -2731,7 +2806,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, reserveResearchRun, runPublicResearch, researchQuotaDate };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, calendarInput };
 
 export default {
   async queue(batch, env) {
