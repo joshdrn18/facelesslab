@@ -2375,14 +2375,14 @@ function renderPerformanceLearning(report){
 $("loadPerformanceLearning")?.addEventListener("click",async()=>{
  const button=$("loadPerformanceLearning"),notice=$("performanceLearningNotice"),range=$("youtubeAnalyticsRange")?.value||"28d";
  button.disabled=true;notice.textContent="Requesting reported watch metrics…";$("performanceLearningResults").textContent="";
- try{const data=await api("/api/publishing/youtube/analytics?range="+encodeURIComponent(range)+"&learning=true"+analyticsChannelQuery("&"));if(range!==($("youtubeAnalyticsRange")?.value||"28d")){renderPerformanceLearning(null);return;}renderYouTubeAnalytics(data);renderPerformanceLearning(data.performance_learning);}
+ try{const channel=$("analyticsConnection")?.value;const data=await api("/api/publishing/youtube/analytics?range="+encodeURIComponent(range)+"&learning=true"+analyticsChannelQuery("&"));if(channel!==$("analyticsConnection")?.value||range!==($("youtubeAnalyticsRange")?.value||"28d")){renderPerformanceLearning(null);return;}renderYouTubeAnalytics(data);renderPerformanceLearning(data.performance_learning);}
  catch(error){notice.textContent=error.message||"Watch metrics unavailable.";}finally{button.disabled=false;}
 });
 async function refreshLearningHistory(){
  const host=$("learningHistory");if(!host)return;
  host.textContent="Loading saved learning reports…";
  try{
-  const d=await api("/api/content/learning"+analyticsChannelQuery("?")),weekly=d.weekly;
+  const channel=$("analyticsConnection")?.value;const d=await api("/api/content/learning"+analyticsChannelQuery("?")),weekly=d.weekly;if(channel!==$("analyticsConnection")?.value)return;
   const snapshots=Array.isArray(d.snapshots)?d.snapshots:[],experiments=Array.isArray(d.experiments)?d.experiments:[];
   host.innerHTML='<section class="cc-card"><h4>Weekly intelligence summary</h4><p class="muted">'+escapeHtml(weekly?.available?weekly.start_date+" – "+weekly.end_date+" · "+weekly.eligible_videos+" eligible videos · "+weekly.median_average_view_percentage+"% median viewed. "+weekly.note:weekly?.reason||"No saved report.")+'</p></section>'+
   '<h4>Saved reports</h4>'+snapshots.slice(0,12).map(r=>'<article class="cc-card" style="margin-top:8px"><b>'+escapeHtml(r.start_date)+' – '+escapeHtml(r.end_date)+'</b><p class="muted">'+Number(r.range_days)+'-day window · '+Number(r.report.eligible_videos)+' eligible videos · '+Number(r.report.median_average_view_percentage).toFixed(1)+'% median viewed</p>'+(r.report.experiments||[]).map((p,i)=>'<button class="secondary mini-btn" type="button" data-learn-action="save" data-id="'+escapeHtml(r.id)+'" data-index="'+i+'">Plan '+escapeHtml(p.name)+'</button>').join("")+'</article>').join("")+
@@ -2393,7 +2393,7 @@ $("refreshLearningHistory")?.addEventListener("click",refreshLearningHistory);
 $("saveLearningSnapshot")?.addEventListener("click",async()=>{
  const b=$("saveLearningSnapshot"),notice=$("performanceLearningNotice"),range=$("youtubeAnalyticsRange")?.value||"28d";b.disabled=true;
  try{
-  const d=await api("/api/publishing/youtube/learning-snapshot?range="+encodeURIComponent(range)+analyticsChannelQuery("&"),{method:"POST",body:"{}"});
+  const channel=$("analyticsConnection")?.value;const d=await api("/api/publishing/youtube/learning-snapshot?range="+encodeURIComponent(range)+analyticsChannelQuery("&"),{method:"POST",body:"{}"});if(channel!==$("analyticsConnection")?.value)return;
   if(range===($("youtubeAnalyticsRange")?.value||"28d"))renderPerformanceLearning(d.performance_learning);
   notice.textContent=d.learning_snapshot?(d.learning_snapshot.created?"Watch report saved.":"Reporting window already saved."):"No eligible report saved, or history limit reached.";
   await refreshLearningHistory();
@@ -2417,7 +2417,7 @@ async function refreshYouTubeAnalytics(){
  if(button){button.disabled=true;button.textContent="Loading…";}
  if(notice){notice.style.color="";notice.textContent="Fetching channel analytics from YouTube…";}
  try{
-  const data=await api("/api/publishing/youtube/analytics?range="+encodeURIComponent(range)+analyticsChannelQuery("&"));renderYouTubeAnalytics(data);
+  const channel=$("analyticsConnection")?.value;const data=await api("/api/publishing/youtube/analytics?range="+encodeURIComponent(range)+analyticsChannelQuery("&"));if(channel!==$("analyticsConnection")?.value||range!==($("youtubeAnalyticsRange")?.value||"28d"))return;renderYouTubeAnalytics(data);
   if(notice){notice.style.color="#8fe0c4";notice.textContent="Live YouTube channel analytics loaded.";}
  }catch(error){
   for(const id of ["ytAnalyticsViews","ytAnalyticsLikes","ytAnalyticsComments","ytAnalyticsSubs","ytAnalyticsEngagement"]){const el=$(id);if(el)el.textContent="—";}
@@ -2449,7 +2449,7 @@ async function refreshChannelSummary(){
   host.innerHTML=(d.channels||[]).map(c=>'<article class="cc-card"><b>'+escapeHtml(c.display_name||c.platform_user_id)+'</b><p class="muted">'+escapeHtml(c.platform)+' · '+escapeHtml(c.status)+'</p><p>Publishing: '+escapeHtml((c.jobs||[]).map(j=>j.status+" "+j.count).join(" · ")||"No jobs")+'</p><p>Production: '+escapeHtml((c.schedules||[]).map(j=>j.status+" "+j.count).join(" · ")||"No schedules")+'</p></article>').join("")||'<p class="muted">No channels connected.</p>';
  }catch(error){host.textContent=error.message||"Channel summary unavailable.";}
 }
-$("analyticsConnection")?.addEventListener("change",()=>{refreshYouTubeAnalytics().catch(()=>{});refreshLearningHistory().catch(()=>{});});
+$("analyticsConnection")?.addEventListener("change",()=>{for(const id of ["ytAnalyticsViews","ytAnalyticsLikes","ytAnalyticsComments","ytAnalyticsSubs","ytAnalyticsEngagement"]){const el=$(id);if(el)el.textContent="—";}const chart=$("youtubeAnalyticsChart"),top=$("youtubeAnalyticsTop");if(chart)chart.textContent="Loading selected channel…";if(top)top.textContent="Loading selected channel…";buildYouTubeContentInsights(null);renderPerformanceLearning(null);refreshYouTubeAnalytics().catch(()=>{});refreshLearningHistory().catch(()=>{});});
 $("productionSchedulePlatform")?.addEventListener("change",syncConnectionSelectors);
 $("publishPlatform")?.addEventListener("change",syncConnectionSelectors);
 async function refreshPublishing(){
