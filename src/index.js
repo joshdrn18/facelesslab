@@ -692,6 +692,19 @@ async function saveLearningSnapshot(env,{userId,connectionId,days,startDate,endD
  return saved?{id:saved.id,observed_at:saved.observed_at,created:Number(claim.meta?.changes||0)===1}:null;
 }
 
+async function selectSocialConnection(env,userId,platform,requestedId){
+ if(!["youtube","tiktok"].includes(platform))return {connection:null,error:"Unsupported platform."};
+ const id=String(requestedId||"").trim();
+ if(id){
+  if(!/^[a-f0-9-]{36}$/i.test(id))return {connection:null,error:"Invalid connection ID."};
+  const connection=await env.DB.prepare("SELECT * FROM social_connections WHERE id=? AND user_id=? AND platform=? AND status='active'").bind(id,userId,platform).first();
+  return connection?{connection}:{connection:null,error:"Selected channel unavailable or not owned by this account."};
+ }
+ const rows=await env.DB.prepare("SELECT * FROM social_connections WHERE user_id=? AND platform=? AND status='active' ORDER BY id LIMIT 2").bind(userId,platform).all();
+ const choices=rows.results||[];
+ return choices.length===1?{connection:choices[0]}:{connection:null,error:choices.length?"Select an explicit channel before continuing.":"Connect an active channel first."};
+}
+
 async function generateScriptWithProviders(env, project, continuation = null) {
   const targetSeconds = Number(project.duration_seconds) || 45;
   const targetWords = Math.round(targetSeconds * 2.25);
@@ -1868,9 +1881,16 @@ async function handle(request, env) {
       const rows=await env.DB.prepare("SELECT id,platform,platform_user_id,display_name,status,scopes,access_token_expires_at,created_at FROM social_connections WHERE user_id=? ORDER BY platform").bind(user.id).all();
       return json({ok:true,connections:rows.results||[],configured:{youtube:Boolean(env.YOUTUBE_CLIENT_ID&&env.YOUTUBE_CLIENT_SECRET),tiktok:Boolean(env.TIKTOK_CLIENT_KEY&&env.TIKTOK_CLIENT_SECRET),encryption:Boolean(env.PUBLISH_TOKEN_ENCRYPTION_KEY)}});
     }
+    if(path==="/api/publishing/channel-summary"&&method==="GET"){
+      const connections=await env.DB.prepare("SELECT id,platform,display_name,platform_user_id,status FROM social_connections WHERE user_id=? ORDER BY platform,display_name").bind(user.id).all();
+      const jobs=await env.DB.prepare("SELECT connection_id,status,COUNT(*) AS count FROM publish_jobs WHERE user_id=? GROUP BY connection_id,status").bind(user.id).all();
+      const schedules=await env.DB.prepare("SELECT connection_id,status,COUNT(*) AS count FROM production_schedules WHERE user_id=? GROUP BY connection_id,status").bind(user.id).all();
+      const summaries=(connections.results||[]).map(c=>({...c,jobs:(jobs.results||[]).filter(j=>j.connection_id===c.id),schedules:(schedules.results||[]).filter(j=>j.connection_id===c.id)}));
+      return json({ok:true,channels:summaries,unassigned_jobs:(jobs.results||[]).filter(j=>!j.connection_id),budget_scope:"shared account-level guards; no additional channel allowance"});
+    }
     if(path==="/api/production/schedules"&&method==="GET"){
       const rows=await env.DB.prepare(
-        "SELECT s.id,s.topic,s.style,s.duration_seconds,s.platform,s.privacy,s.production_at,s.publish_at,s.review_required,s.status,s.project_id,s.publish_job_id,s.backup_id,s.error_message,s.created_at,s.updated_at,p.title AS project_title,j.status AS publish_status,j.provider_url FROM production_schedules s LEFT JOIN projects p ON p.id=s.project_id LEFT JOIN publish_jobs j ON j.id=s.publish_job_id WHERE s.user_id=? ORDER BY s.production_at DESC LIMIT 60"
+        "SELECT s.id,s.connection_id,s.topic,s.style,s.duration_seconds,s.platform,s.privacy,s.production_at,s.publish_at,s.review_required,s.status,s.project_id,s.publish_job_id,s.backup_id,s.error_message,s.created_at,s.updated_at,p.title AS project_title,j.status AS publish_status,j.provider_url FROM production_schedules s LEFT JOIN projects p ON p.id=s.project_id LEFT JOIN publish_jobs j ON j.id=s.publish_job_id WHERE s.user_id=? ORDER BY s.production_at DESC LIMIT 60"
       ).bind(user.id).all();
       return json({ok:true,schedules:rows.results||[]});
     }
@@ -1890,7 +1910,9 @@ async function handle(request, env) {
       if(!["youtube","tiktok"].includes(platform)||!["private","unlisted","public"].includes(privacy))return json({ok:false,error:"Unsupported publishing platform or visibility."},400);
       if(!Number.isFinite(productionAt)||productionAt<=now)return json({ok:false,error:"Choose a future production start time."},400);
       if(!Number.isFinite(publishAt)||publishAt<productionAt)return json({ok:false,error:"The upload time must be the same as or later than production start."},400);
-      const connection=await env.DB.prepare("SELECT id FROM social_connections WHERE user_id=? AND platform=? AND status='active' ORDER BY updated_at DESC LIMIT 1").bind(user.id,platform).first();
+      const selected=await selectSocialConnection(env,user.id,platform,body?.connection_id);
+      const connection=selected.connection;
+      if(!connection)return json({ok:false,error:selected.error},409);
       if(!connection)return json({ok:false,error:"Connect your "+platform+" account before scheduling production."},409);
       const id=crypto.randomUUID(),reviewRequired=body?.review_required===false?0:1;
       await env.DB.prepare("INSERT INTO production_schedules (id,user_id,connection_id,topic,style,duration_seconds,platform,privacy,production_at,publish_at,review_required,status) VALUES (?,?,?,?,?,?,?,?,?,?,?,'scheduled')")
@@ -2012,7 +2034,9 @@ async function handle(request, env) {
     }
 
     if(path==="/api/content/learning"&&method==="GET"){
-      const connection=await env.DB.prepare("SELECT id FROM social_connections WHERE user_id=? AND platform='youtube' AND status='active' ORDER BY updated_at DESC LIMIT 1").bind(user.id).first();
+      const selected=await selectSocialConnection(env,user.id,"youtube",url.searchParams.get("connection_id"));
+      const connection=selected.connection;
+      if(!connection)return json({ok:false,error:selected.error},409);
       if(!connection)return json({ok:false,error:"Connect YouTube before reviewing learning history."},409);
       const rows=await env.DB.prepare("SELECT id,range_days,start_date,end_date,report_json,observed_at FROM learning_snapshots WHERE user_id=? AND connection_id=? ORDER BY observed_at DESC LIMIT 60").bind(user.id,connection.id).all();
       const snapshots=(rows.results||[]).map(r=>({id:r.id,range_days:r.range_days,start_date:r.start_date,end_date:r.end_date,observed_at:r.observed_at,report:JSON.parse(r.report_json)}));
@@ -2040,7 +2064,9 @@ async function handle(request, env) {
     }
     if((path==="/api/publishing/youtube/analytics"&&method==="GET")||(path==="/api/publishing/youtube/learning-snapshot"&&method==="POST")){
       const saveSnapshot=method==="POST";
-      const connection=await env.DB.prepare("SELECT * FROM social_connections WHERE user_id=? AND platform='youtube' AND status='active' ORDER BY updated_at DESC LIMIT 1").bind(user.id).first();
+      const selected=await selectSocialConnection(env,user.id,"youtube",url.searchParams.get("connection_id"));
+      const connection=selected.connection;
+      if(!connection)return json({ok:false,error:selected.error},409);
       if(!connection)return json({ok:false,error:"Connect your YouTube channel first."},409);
       const granted=String(connection.scopes||"").split(/\s+/);
       if(!granted.includes("https://www.googleapis.com/auth/yt-analytics.readonly"))return json({ok:false,needs_reconnect:true,error:"Reconnect YouTube to grant read-only YouTube Analytics access."},409);
@@ -2119,7 +2145,7 @@ async function handle(request, env) {
       return json({ok:true});
     }
     if(path==="/api/publishing/jobs"&&method==="GET"){
-      const rows=await env.DB.prepare("SELECT j.id,j.backup_id,j.platform,j.title,j.description,j.hashtags,j.tags_json,j.privacy,j.scheduled_at,j.status,j.provider_post_id,j.provider_url,j.error_message,j.created_at,c.display_name AS account_name FROM publish_jobs j LEFT JOIN social_connections c ON c.id=j.connection_id WHERE j.user_id=? ORDER BY j.created_at DESC LIMIT 100").bind(user.id).all();
+      const rows=await env.DB.prepare("SELECT j.id,j.connection_id,j.backup_id,j.platform,j.title,j.description,j.hashtags,j.tags_json,j.privacy,j.scheduled_at,j.status,j.provider_post_id,j.provider_url,j.error_message,j.created_at,c.display_name AS account_name FROM publish_jobs j LEFT JOIN social_connections c ON c.id=j.connection_id WHERE j.user_id=? ORDER BY j.created_at DESC LIMIT 100").bind(user.id).all();
       return json({ok:true,jobs:rows.results||[]});
     }
     if(path==="/api/publishing/jobs"&&method==="POST"){
@@ -2138,7 +2164,9 @@ async function handle(request, env) {
         seenTags.add(key);tags.push(tag);tagBytes+=cost;
       }
       if(!/^[a-f0-9-]{36}$/i.test(backupId)||!["youtube","tiktok"].includes(platform)||!title)return json({ok:false,error:"Choose a cloud video, platform, and title."},400);
-      const connection=await env.DB.prepare("SELECT id FROM social_connections WHERE user_id=? AND platform=? AND status='active' ORDER BY updated_at DESC LIMIT 1").bind(user.id,platform).first();
+      const selected=await selectSocialConnection(env,user.id,platform,body?.connection_id);
+      const connection=selected.connection;
+      if(!connection)return json({ok:false,error:selected.error},409);
       if(!connection)return json({ok:false,error:"Connect your "+platform+" account before preparing a post."},409);
       const key="users/"+user.id+"/rendered-backups/"+backupId+".mp4",object=await env.MEDIA.head(key);
       if(!object)return json({ok:false,error:"Cloud video not found. Upload or render a video backup first."},404);
@@ -2148,6 +2176,10 @@ async function handle(request, env) {
       if(scheduledAtRaw&&(!Number.isFinite(scheduledAt)||scheduledAt<=Math.floor(Date.now()/1000)))return json({ok:false,error:"Choose a future date and time for scheduled publishing."},400);
       const pilot=validatePilotPublish(body,user,scheduledAt,Math.floor(Date.now()/1000));
       if(pilot===false)return json({ok:false,error:"Invalid authorized pilot key or publishing deadline."},400);
+      if(pilot){
+        const active=await env.DB.prepare("SELECT COUNT(*) AS count FROM social_connections WHERE user_id=? AND platform='youtube' AND status='active'").bind(user.id).first();
+        if(Number(active?.count)!==1)return json({ok:false,error:"Automated pilot requires exactly one active YouTube channel. Review channel configuration first."},409);
+      }
       const initialStatus=scheduledAt?"queued":"draft";
       if(pilot){
         const claim=await env.DB.prepare("INSERT INTO publish_jobs (id,user_id,backup_id,platform,connection_id,title,description,hashtags,tags_json,privacy,scheduled_at,status,production_key,publish_deadline_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING").bind(id,user.id,backupId,platform,connection.id,title,description,hashtags,JSON.stringify(tags),String(body?.privacy||"private"),scheduledAt,initialStatus,pilot.key,pilot.deadline).run();
@@ -2981,7 +3013,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, calendarInput, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, calendarInput, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot, selectSocialConnection };
 
 export default {
   async queue(batch, env) {
