@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp,rm,readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { sceneContinuityManifest, continuityFingerprint, inspectSceneContinuity, resolveSceneCast } from '../src/continuity-qc.js';
 import { renderSavedEpisode } from '../scripts/render-saved-episode.mjs';
 const projectId='12345678-1234-1234-1234-123456789abc';
 const g1='12345678-1234-1234-1234-123456789ab1',g2='12345678-1234-1234-1234-123456789ab2';
@@ -46,4 +47,23 @@ test('stored visual hash mismatch blocks native rendering',async()=>{
   const f=fixture();f.visuals.visuals.find(v=>v.scene_number===1).content_sha256='0'.repeat(64);
   await assert.rejects(renderSavedEpisode({...f,workdir,outputPath:join(workdir,'out.mp4'),download:async path=>Buffer.from(path),render:async()=>{throw Error('Unexpected render');}}),/Saved scene image integrity mismatch/);
  }finally{await rm(workdir,{recursive:true,force:true});}
+});
+
+test('strict continuity metadata binds the asset to the precise current cast, equipment and location',async()=>{
+ const script={_world_continuity:{version:'world-continuity-v1'},_equipment_continuity:{version:'equipment-continuity-v1'},characters:[{id:'hero',name:'Hero',visual_identity:'black hair',signature_outfit:'blue coat'}],world_locations:[{id:'tower',name:'Tower',architecture:'stone'}]};
+ const scene={scene:1,character_ids:['hero'],location_id:'tower',visual_prompt:'Hero enters the tower',character_equipment:{hero:{outfit:'red armor',equipment:'silver sword',condition:'normal'}}};
+ const fingerprint=await continuityFingerprint(sceneContinuityManifest(script,scene,resolveSceneCast(script,scene)));
+ const meta={continuity_qc_profile:'continuity-metadata-v1',continuity_fingerprint:fingerprint,character_ids:['hero'],location_id:'tower',image_profile:'portrait-9x16-v1',width:576,height:1024,content_sha256:'a'.repeat(64)};
+ const ok=await inspectSceneContinuity(script,scene,meta);
+ assert.equal(ok.passed,true);assert.equal(ok.visual_identity_verified,false);
+ const changed={...scene,character_equipment:{hero:{outfit:'green coat'}}};
+ assert.ok((await inspectSceneContinuity(script,changed,meta)).errors.includes('STALE_CHARACTER_OR_WORLD_STATE'));
+ assert.ok((await inspectSceneContinuity(script,scene,{...meta,character_ids:[]})).errors.includes('CAST_METADATA_MISMATCH'));
+ assert.ok((await inspectSceneContinuity(script,scene,{...meta,width:1024})).errors.includes('INVALID_PORTRAIT_METADATA'));
+ assert.equal((await inspectSceneContinuity(script,scene,{})).passed,false);
+ assert.equal((await inspectSceneContinuity({},scene,{})).passed,true);
+});
+test('strict continuity gate rejects missing snapshot before any download',async()=>{
+ const f=fixture();f.scriptState.script._world_continuity={version:'world-continuity-v1'};f.scriptState.script._equipment_continuity={version:'equipment-continuity-v1'};
+ await assert.rejects(renderSavedEpisode({...f,download:async()=>{throw Error('Unexpected download');}}),/CONTINUITY_METADATA_MISSING/);
 });
