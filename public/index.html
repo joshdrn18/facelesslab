@@ -2163,15 +2163,18 @@ async function showCharacterReference(projectId,characterId,index){
 }
 async function generateCharacterReference(projectId,characterId,index,button){
  const status=$("character-save-status-"+projectId);
+ const existing=window.facelessScripts?.[projectId]?.characters?.find(c=>c.id===characterId)?.character_reference_object_key;
+ const replace=Boolean(existing);
+ if(replace&&!confirm("Generate a new reference portrait? This uses AI quota. Existing episodes keep their saved reference."))return;
  button.disabled=true;button.textContent="Generating portrait…";
  if(status)status.textContent="Creating an individual reference portrait. This uses one Workers AI image generation.";
  try{
-  const result=await api("/api/projects/"+projectId+"/characters/"+encodeURIComponent(characterId)+"/reference",{method:"POST",body:"{}",timeoutMs:180000});
+  const result=await api("/api/projects/"+projectId+"/characters/"+encodeURIComponent(characterId)+"/reference",{method:"POST",body:JSON.stringify({replace}),timeoutMs:180000});
   const script=window.facelessScripts?.[projectId];
   if(script){script.characters=(script.characters||[]).map(c=>c.id===characterId?result.character:c);window.facelessScripts[projectId]=script;}
   await showCharacterReference(projectId,characterId,index);
   button.textContent="↻ Regenerate reference";
-  if(status)status.textContent="✓ Individual reference saved. Matching single-character scenes will use this image.";
+  if(status)status.textContent=result.reused?"✓ Existing reference reused without AI generation.":"✓ Individual reference saved. Matching single-character scenes will use this image.";
  }catch(error){button.textContent="Retry reference";if(status)status.textContent=error.message;}
  finally{button.disabled=false;}
 }
