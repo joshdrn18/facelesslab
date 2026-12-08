@@ -15,7 +15,7 @@ import {planTransitions,transitionGraph} from './scene-transitions.mjs';
 
 import {planComposition,compositionFilter} from './scene-composition.mjs';
 
-export const RENDER_PROFILE = 'native-cinematic-v14';
+export const RENDER_PROFILE = 'native-cinematic-v15';
 // Resolve a bounded camera vocabulary from the storyboard, never raw filter text.
 export function sceneDirection(scene,index){
  const hint=String(scene?.camera_direction||'').toLowerCase().trim();
@@ -142,6 +142,8 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
   const images=scenes.map(s=>resolve(s.imagePath));
   const foregrounds=scenes.map(s=>s.foregroundPath?resolve(s.foregroundPath):null);
   if(output===voice||images.includes(output)||foregrounds.includes(output))throw Error('Output must not overwrite input assets');
+  const started=performance.now();
+  const timings=[];
   const depthReport=[];
   const compositionReport=[];
   const atmosphereReport=[];
@@ -157,6 +159,7 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
   try{
     const list=[];
     for(let i=0;i<scenes.length;i++){
+      const sceneStarted=performance.now();
       const image=images[i];
       if((await stat(image)).size<=0)throw Error('Empty scene image '+(i+1));
       const segment='scene-'+String(i).padStart(3,'0')+'.mp4';
@@ -195,6 +198,10 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
         ffmpeg(['-i',previous,'-i',segment,'-filter_complex_threads','1','-filter_complex',graph,'-map','[v]','-frames:v',String(frames[i]),'-an','-c:v','libx264','-threads','2','-preset','fast','-crf','19','-pix_fmt','yuv420p','-r',String(fps),edited],work);
       }
       list.push("file '"+edited+"'");
+      timings.push({scene:i+1,frames:frames[i],elapsed_ms:Math.round(performance.now()-sceneStarted)});
+      // Only the most recent source segment is needed for the next transition.
+      // Keep edited segments for the final concat; discard superseded originals.
+      if(i>0){const prev='scene-'+String(i-1).padStart(3,'0')+'.mp4';if(!list.includes("file '"+prev+"'"))await rm(join(work,prev),{force:true});}
     }
     await writeFile(join(work,'scenes.txt'),list.join('\n')+'\n');
     const args=['-f','concat','-safe','0','-i','scenes.txt','-i',voice,'-map','0:v:0','-map','1:a:0'];
@@ -208,6 +215,6 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
     const rendered=probe(output),v=rendered.streams?.find(s=>s.codec_type==='video'),a=rendered.streams?.find(s=>s.codec_type==='audio');
     if(!v||!a||v.width!==width||v.height!==height||v.codec_name!=='h264'||Math.abs(Number(rendered.format.duration)-seconds)>.15)throw Error('Native render validation failed');
     ffmpeg(['-xerror','-i',output,'-f','null','-'],work);
-    return {profile:RENDER_PROFILE,width,height,fps,grading:{profile:'coherent-color-v1',moods:grades.map(g=>g.mood)},atmosphere:{profile:'restrained-atmosphere-v1',scenes:atmosphereReport},transitions:{profile:'frame-preserving-v1',boundaries:transitions},composition:{profile:'safe-framing-v1',scenes:compositionReport},depth:{layered_scenes:depthReport.length,flat_scenes:scenes.length-depthReport.length,details:depthReport},similarity,scene_timing:aligned?'verified-word-timestamps':'weighted-estimate',audio_mastering:{target_lufs:-16,true_peak_target_db:-1.5},frames:frames.reduce((a,b)=>a+b,0),duration:Number(rendered.format.duration),bytes:(await stat(output)).size};
+    return {profile:RENDER_PROFILE,width,height,fps,performance:{elapsed_ms:Math.round(performance.now()-started),scene_timings:timings,render_speed:Number((seconds*1000/Math.max(1,performance.now()-started)).toFixed(3))},grading:{profile:'coherent-color-v1',moods:grades.map(g=>g.mood)},atmosphere:{profile:'restrained-atmosphere-v1',scenes:atmosphereReport},transitions:{profile:'frame-preserving-v1',boundaries:transitions},composition:{profile:'safe-framing-v1',scenes:compositionReport},depth:{layered_scenes:depthReport.length,flat_scenes:scenes.length-depthReport.length,details:depthReport},similarity,scene_timing:aligned?'verified-word-timestamps':'weighted-estimate',audio_mastering:{target_lufs:-16,true_peak_target_db:-1.5},frames:frames.reduce((a,b)=>a+b,0),duration:Number(rendered.format.duration),bytes:(await stat(output)).size};
   }finally{await rm(work,{recursive:true,force:true});}
 }
