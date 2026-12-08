@@ -65,6 +65,9 @@ test('native FFmpeg produces a decodable portrait MP4 with audio and captions', 
     assert.equal(result.frames,48);
     assert.equal(result.editorial.scenes.reduce((n,s)=>n+s.frames,0),48);
     assert.equal(result.editorial.scenes[0].shot,'hold');
+    assert.equal(result.grading.profile,'source-aware-color-v2');
+    assert.equal(result.grading.source_tones.length,2);
+    assert.ok(result.grading.source_tones.every(t=>t.tone&&Number.isFinite(t.tone.mean)));
     assert.equal(result.width,480);
     assert.equal(result.height,854);
     assert.ok((await stat(out)).size>1000);
