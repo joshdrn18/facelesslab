@@ -2783,16 +2783,16 @@ async function handle(request, env) {
           if(typeof ReadableStream!=="undefined"&&result instanceof ReadableStream)return new Uint8Array(await new Response(result).arrayBuffer());
           throw new Error("Image model returned an unsupported image response.");
         };
-        const inputs=[],labels=[];
+        const inputs=[],labels=[],referenceIds=[];
         // Prefer verified individual references. Existing large portraits remain reusable
         // as stored assets but cannot be sent directly to Klein's 512px input limit.
         for(const c of sceneCharacters.slice(0,4)){
           if(!c.character_reference_object_key)continue;
           const verified=await readCharacterReference(env,c,user.id);
           const d=verified&&imageDimensions(verified.bytes);
-          if(verified&&d&&d.width<=512&&d.height<=512){inputs.push(verified.bytes);labels.push(c.name);}
+          if(verified&&d&&d.width<=512&&d.height<=512){inputs.push(verified.bytes);labels.push(c.name);referenceIds.push(c.id);}
         }
-        if(!inputs.length&&referenceObjectKey){
+        if(!inputs.length&&referenceObjectKey&&!selectedCharacterReferenceId){
           const object=await env.MEDIA.get(referenceObjectKey);
           if(object&&Number(object.size)<=5*1024*1024){
             const candidate=new Uint8Array(await object.arrayBuffer()),d=imageDimensions(candidate);
@@ -2804,6 +2804,8 @@ async function handle(request, env) {
         const instruction=inputs.length?continuityPrompt+" Reference order: "+labels.map((name,i)=>"image "+i+" = "+name).join("; ")+".":prompt;
         continuityMode=inputs.length?"image-to-image":referenceObjectKey?"text-fallback":"text-to-image";
         if(referenceObjectKey&&!inputs.length)continuityFallback="Reference unavailable or exceeds 512px model limit; text-only conditioning.";
+        if(referenceIds.length){referenceSource=referenceIds.length>1?"multi_individual_reference":"individual_character_reference";referenceObjectKey=sceneCharacters.find(c=>c.id===referenceIds[0])?.character_reference_object_key||null;selectedCharacterReferenceId=referenceIds.length===1?referenceIds[0]:null;}
+        if(!inputs.length){referenceObjectKey=null;referenceSource=null;selectedCharacterReferenceId=null;}
         const result=await runTrackedAI(env,{user_id:user.id,project_id:projectId,generation_id:generationId,stage:"visuals",input_characters:instruction.length,input_bytes:inputs.reduce((sum,b)=>sum+b.byteLength,0)},PORTRAIT_TEXT_MODEL,portraitInput(instruction,inputs));
         bytes=await readImageResult(result);
         const mimeType=imageMime(bytes);
@@ -2818,7 +2820,7 @@ async function handle(request, env) {
         // Scene one becomes the persistent character-reference frame. Reuse it instead of
         // generating an extra portrait, keeping image-generation cost and storage low.
         const characterReferenceObjectKey=referenceObjectKey||objectKey;
-        const output={object_key:objectKey,mime_type:mimeType,bytes:bytes.byteLength,content_sha256:contentHash,visual_direction_version:visualDirectionVersion,continuity_qc_profile:CONTINUITY_QC_PROFILE,continuity_fingerprint:continuityHash,image_profile:PORTRAIT_IMAGE_PROFILE,width:dimensions.width,height:dimensions.height,camera_hint:shotHint,character_ids:sceneCharacters.map(c=>c.id).filter(Boolean),character_dna_version:CHARACTER_DNA_VERSION,equipment_continuity_version:EQUIPMENT_CONTINUITY_VERSION,world_continuity_version:WORLD_CONTINUITY_VERSION,location_id:scene.location_id||null,character_equipment:Object.fromEntries(sceneCharacters.map(c=>[c.id,normalizeEquipmentState(scene?.character_equipment?.[c.id],c)])),cast_conditioning:sceneCharacters.length>1?(inputs.length>1?"multi_individual_reference":groupReference&&labels[0]==="previous scene"?"matched_group_reference":"balanced_text_cast"):sceneCharacters.length===1?(selectedCharacterReferenceId&&continuityMode==="image-to-image"?"individual_reference":"single_cast_prompt"):"no_named_cast",group_reference_verified:Boolean(groupReference&&inputs.length===1&&labels[0]==="previous scene"&&continuityMode==="image-to-image"),individual_reference_count:inputs.length&&labels[0]!=="previous scene"?inputs.length:0,provider:"cloudflare-workers-ai",model:actualModel,scene_number:sceneNumber,prompt,continuity_mode:continuityMode,reference_source:referenceSource,reference_object_key:referenceObjectKey,reference_strength:referenceStrength,character_reference_object_key:characterReferenceObjectKey,character_reference_source:referenceSource==="individual_character_reference"?"individual_character_reference":referenceObjectKey?"reused_existing_anchor":"scene_1_anchor",character_reference_id:selectedCharacterReferenceId,continuity_fallback_error:continuityFallback};
+        const output={object_key:objectKey,mime_type:mimeType,bytes:bytes.byteLength,content_sha256:contentHash,visual_direction_version:visualDirectionVersion,continuity_qc_profile:CONTINUITY_QC_PROFILE,continuity_fingerprint:continuityHash,image_profile:PORTRAIT_IMAGE_PROFILE,width:dimensions.width,height:dimensions.height,camera_hint:shotHint,character_ids:sceneCharacters.map(c=>c.id).filter(Boolean),character_dna_version:CHARACTER_DNA_VERSION,equipment_continuity_version:EQUIPMENT_CONTINUITY_VERSION,world_continuity_version:WORLD_CONTINUITY_VERSION,location_id:scene.location_id||null,character_equipment:Object.fromEntries(sceneCharacters.map(c=>[c.id,normalizeEquipmentState(scene?.character_equipment?.[c.id],c)])),cast_conditioning:sceneCharacters.length>1?(inputs.length>1?"multi_individual_reference":groupReference&&labels[0]==="previous scene"?"matched_group_reference":"balanced_text_cast"):sceneCharacters.length===1?(referenceIds.length===1?"individual_reference":"single_cast_prompt"):"no_named_cast",group_reference_verified:Boolean(groupReference&&inputs.length===1&&labels[0]==="previous scene"&&continuityMode==="image-to-image"),individual_reference_count:referenceIds.length,individual_reference_ids:referenceIds,provider:"cloudflare-workers-ai",model:actualModel,scene_number:sceneNumber,prompt,continuity_mode:continuityMode,reference_source:referenceSource,reference_object_key:referenceObjectKey,reference_strength:referenceStrength,character_reference_object_key:characterReferenceObjectKey,character_reference_source:referenceSource==="individual_character_reference"?"individual_character_reference":referenceObjectKey?"reused_existing_anchor":"scene_1_anchor",character_reference_id:selectedCharacterReferenceId,continuity_fallback_error:continuityFallback};
         await env.DB.prepare("UPDATE generations SET status='completed',output_json=?,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(JSON.stringify(output),generationId,user.id).run();
         return json({ok:true,generation_id:generationId,visual:{generation_id:generationId,...output}},201);      }catch(error){
         await env.DB.prepare("UPDATE generations SET status='failed',error_message=?,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(String(error.message||error).slice(0,500),generationId,user.id).run();
