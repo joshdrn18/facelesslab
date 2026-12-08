@@ -20,3 +20,25 @@ test("recycled prior episode rejected",()=>assert.ok(inspectScriptQuality(valid(
 test("changed cast warned",()=>{const s=valid();s.characters=[];assert.ok(inspectScriptQuality(s,project,continuation).warnings.includes("ESTABLISHED_CAST_CHANGED"));});
 test("oversized narration rejected",()=>{const s=valid();s.narration="x".repeat(2001);assert.ok(inspectScriptQuality(s,project,continuation).errors.includes("TTS_CHARACTER_LIMIT"));});
 test("missing continuation state rejected",()=>{const s=valid();s.ending_state="";assert.ok(inspectScriptQuality(s,project,continuation).errors.includes("MISSING_CONTINUITY_STATE"));});
+
+test("narration rhythm reports repeated openings and spoken sentence length",()=>{
+ const s=valid();s.narration="He ran. He stopped. He waited. "+Array(34).fill("word").join(" ")+".";
+ const q=inspectScriptQuality(s,project);
+ assert.ok(q.warnings.includes("REPETITIVE_SENTENCE_OPENINGS"));
+ assert.ok(q.warnings.includes("LONG_SPOKEN_SENTENCES"));
+ assert.equal(q.metrics.narration_rhythm.max_sentence_words,34);
+});
+test("narration rhythm warns about stage directions and locally dense speech",()=>{
+ const s=valid();s.narration+=" [dramatic pause]";
+ s.scenes[0].duration_seconds=1;
+ const q=inspectScriptQuality(s,project);
+ assert.ok(q.warnings.includes("UNSPOKEN_STAGE_DIRECTION"));
+ assert.ok(q.warnings.includes("SCENE_SPEECH_TOO_DENSE_1"));
+ assert.equal(q.metrics.narration_rhythm.scene_speech_rates[0].scene,1);
+});
+test("ordinary narration stays free of new rhythm warnings",()=>{
+ const q=inspectScriptQuality(valid(),project,continuation);
+ assert.equal(q.passed,true);
+ assert.ok(!q.warnings.some(w=>/LONG_SPOKEN|REPETITIVE_SENTENCE|UNSPOKEN_STAGE|SCENE_SPEECH_TOO_DENSE/.test(w)));
+ assert.equal(q.metrics.narration_rhythm.sentence_count,5);
+});
