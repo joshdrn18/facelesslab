@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { visualBrief,imageMime,imageFingerprint,lockCharacterDNA,characterContinuitySnapshot,validCharacterReferenceKey,readCharacterReference,exactGroupReference,balancedCastPrompt,portraitInput,imageDimensions,validatePortraitImage } from '../src/index.js';
+import { visualBrief,imageMime,imageFingerprint,lockCharacterDNA,characterContinuitySnapshot,validCharacterReferenceKey,readCharacterReference,exactGroupReference,balancedCastPrompt,normalizeEquipmentState,planEquipmentContinuity,portraitInput,imageDimensions,validatePortraitImage } from '../src/index.js';
 test('critical composition rules and actual action survive long character bible',()=>{
  const b=visualBrief({project:{style:'anime'},script:{character_bible:'lore '.repeat(2000),characters:[{name:'Kenji',id:'kenji',visual_identity:'black hair',signature_outfit:'blue jacket'}]},scene:{visual_prompt:'Wide shot of Kenji crossing the station. '+'detail '.repeat(1000),voiceover:'Kenji crosses the station.'},sceneIndex:0,continuation:{ending_state:'The station is dark.'}});
  assert.ok(b.prompt.length<=1700);
@@ -112,4 +112,24 @@ test('portrait validator accepts supported image headers and refuses square or m
  assert.deepEqual(imageDimensions(jpg),{width:576,height:1024});
  const webp=new Uint8Array(40);webp.set([82,73,70,70,32,0,0,0,87,69,66,80,86,80,56,88,10,0,0,0]);webp.set([63,2,0,255,3,0],24);
  assert.deepEqual(validatePortraitImage(webp),{width:576,height:1024});
+});
+
+test('equipment timeline preserves default gear and only accepts narrated changes',()=>{
+ const cast=[{id:'kenji',name:'Kenji',signature_outfit:'black coat',signature_equipment:'silver sword'}];
+ const scenes=[{scene:1,character_ids:['kenji'],voiceover:'Kenji walked into the hall.',equipment_changes:[{character_id:'kenji',field:'outfit',value:'red armor',evidence:'Kenji walked into the hall.'}]},{scene:2,character_ids:['kenji'],voiceover:'Kenji donned a red armor suit.',equipment_changes:[{character_id:'kenji',field:'outfit',value:'red armor',evidence:'Kenji donned a red armor suit.'}]},{scene:3,character_ids:['kenji'],voiceover:'Kenji dropped the silver sword.',equipment_changes:[{character_id:'kenji',field:'equipment',value:'none',evidence:'Kenji dropped the silver sword.'}]},{scene:4,character_ids:['kenji'],voiceover:'He entered the tower.'}];
+ const p=planEquipmentContinuity(cast,scenes,null);
+ assert.equal(p.scenes[0].character_equipment.kenji.outfit,'black coat');
+ assert.equal(p.scenes[1].character_equipment.kenji.outfit,'red armor');
+ assert.equal(p.scenes[3].character_equipment.kenji.equipment,'none');
+ assert.equal(p.ending_state.kenji.outfit,'red armor');
+ assert.equal(p.report.changes.length,2);assert.equal(p.report.warnings.length,1);
+ assert.equal(cast[0].signature_outfit,'black coat');
+ const next=planEquipmentContinuity(cast,[{scene:1,character_ids:['kenji'],voiceover:'He waited.'}],{equipment_state:p.ending_state});
+ assert.deepEqual(next.ending_state,p.ending_state);
+});
+test('equipment state in a scene replaces baseline outfit in the cast prompt',()=>{
+ const c={id:'kenji',name:'Kenji',visual_identity:'black hair',signature_outfit:'old black coat',signature_equipment:'old axe',distinctive_features:'amber eyes'};
+ const b=visualBrief({project:{style:'anime'},script:{characters:[c]},scene:{character_ids:['kenji'],visual_prompt:'Kenji stands',voiceover:'Kenji waits.',character_equipment:{kenji:{outfit:'red armor',equipment:'silver sword',condition:'damaged'}}},sceneIndex:0});
+ assert.match(b.prompt,/red armor/);assert.match(b.prompt,/silver sword/);assert.doesNotMatch(b.prompt,/old black coat|old axe/);
+ assert.equal(normalizeEquipmentState({},c).outfit,'old black coat');
 });
