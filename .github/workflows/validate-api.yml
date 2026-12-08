@@ -4,6 +4,8 @@ on:
   push:
     paths:
       - "src/index.js"
+      - "src/pronunciation.js"
+      - "tests/pronunciation.test.js"
       - "public/index.html"
       - "scripts/check-inline-js.mjs"
       - ".github/workflows/validate-api.yml"
@@ -25,5 +27,6 @@ jobs:
       - name: Validate Worker JavaScript syntax
         run: |
           node --check src/index.js
+          node --test tests/pronunciation.test.js
           node scripts/check-inline-js.mjs
           node --check .facelesslab-inline-check.js
