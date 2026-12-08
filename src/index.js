@@ -577,6 +577,51 @@ function visualBrief({project,script,scene,sceneIndex,continuation,previousScene
  const continuityPrompt=prompt+" Reference: retain character identity and art direction; change pose, framing and action. Never copy the reference composition.";
  return {prompt,continuityPrompt,sceneCharacters,version:VISUAL_DIRECTION_VERSION,shotHint};
 }
+const PORTRAIT_IMAGE_PROFILE="portrait-9x16-v1";
+const PORTRAIT_TEXT_MODEL="@cf/stabilityai/stable-diffusion-xl-base-1.0";
+const PORTRAIT_WIDTH=576,PORTRAIT_HEIGHT=1024;
+function portraitInput(prompt,extra={}){
+ return {prompt:String(prompt).slice(0,2048),width:PORTRAIT_WIDTH,height:PORTRAIT_HEIGHT,num_steps:20,guidance:7.5,negative_prompt:"landscape, square composition, collage, text, watermark, extra people, malformed anatomy",...extra};
+}
+function imageDimensions(bytes){
+ const mime=imageMime(bytes);
+ if(!mime)return null;
+ const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+ if(mime==="image/png")return {width:v.getUint32(16),height:v.getUint32(20)};
+ if(mime==="image/jpeg"){
+  let i=2;
+  while(i+4<=bytes.length){
+   if(bytes[i++]!==255)return null;
+   while(i<bytes.length&&bytes[i]===255)i++;
+   const m=bytes[i++];
+   if(m===0xd9||m===0xda)return null;
+   if(m===0x01||(m>=0xd0&&m<=0xd7))continue;
+   if(i+2>bytes.length)return null;
+   const len=v.getUint16(i);
+   if(len<2||i+len>bytes.length)return null;
+   if([0xc0,0xc1,0xc2,0xc3,0xc5,0xc6,0xc7,0xc9,0xca,0xcb,0xcd,0xce,0xcf].includes(m)&&len>=7)return {width:v.getUint16(i+5),height:v.getUint16(i+3)};
+   i+=len;
+  }
+ }
+ if(mime==="image/webp"){
+  let i=12;
+  while(i+8<=bytes.length){
+   const tag=String.fromCharCode(...bytes.slice(i,i+4)),len=v.getUint32(i+4,true),p=i+8;
+   if(p+len>bytes.length)return null;
+   if(tag==="VP8X"&&len>=10)return {width:1+bytes[p+4]+bytes[p+5]*256+bytes[p+6]*65536,height:1+bytes[p+7]+bytes[p+8]*256+bytes[p+9]*65536};
+   if(tag==="VP8 "&&len>=10&&bytes[p+3]===0x9d&&bytes[p+4]===1&&bytes[p+5]===0x2a)return {width:v.getUint16(p+6,true)&0x3fff,height:v.getUint16(p+8,true)&0x3fff};
+   if(tag==="VP8L"&&len>=5&&bytes[p]===0x2f){const bits=v.getUint32(p+1,true);return {width:(bits&0x3fff)+1,height:((bits>>>14)&0x3fff)+1};}
+   i=p+len+(len%2);
+  }
+ }
+ return null;
+}
+function validatePortraitImage(bytes){
+ const d=imageDimensions(bytes);
+ if(!d||d.width<480||d.height<854||d.width>2048||d.height>2048||Math.abs(d.width/d.height-9/16)>.005)throw new Error("Image provider did not return a valid native 9:16 portrait. No square fallback saved.");
+ return d;
+}
+
 function imageMime(bytes){
  if(!bytes||bytes.byteLength<32||bytes.byteLength>8*1024*1024)return null;
  if([137,80,78,71,13,10,26,10].every((v,i)=>bytes[i]===v)&&String.fromCharCode(...bytes.slice(12,16))==="IHDR"){
@@ -2626,7 +2671,7 @@ async function handle(request, env) {
       if(Array.isArray(scene.character_ids)&&scene.character_ids.length===0){referenceObjectKey=null;referenceSource=null;selectedCharacterReferenceId=null;}
       if(referenceObjectKey&&!String(referenceObjectKey).startsWith("users/"+user.id+"/projects/"))return json({ok:false,error:"Invalid visual reference ownership."},403);
       const generationId=crypto.randomUUID();
-      const preferredModel=referenceObjectKey?"@cf/runwayml/stable-diffusion-v1-5-img2img":"@cf/black-forest-labs/flux-1-schnell";
+      const preferredModel=referenceObjectKey?"@cf/runwayml/stable-diffusion-v1-5-img2img":PORTRAIT_TEXT_MODEL;
       await env.DB.prepare("INSERT INTO generations (id,project_id,user_id,stage,status,input_json) VALUES (?,?,?,'visuals','processing',?)").bind(generationId,projectId,user.id,JSON.stringify({model:preferredModel,scene_number:sceneNumber,prompt,reference_object_key:referenceObjectKey,reference_source:referenceSource})).run();
       try{
         let bytes=null,actualModel=preferredModel,continuityMode=referenceObjectKey?"image-to-image":"text-to-image",continuityFallback=null,referenceStrength=null;
@@ -2652,19 +2697,20 @@ async function handle(request, env) {
             referenceStrength=strength;
             const result=await runTrackedAI(env,{user_id:user.id,project_id:projectId,generation_id:generationId,stage:"visuals",input_characters:continuityPrompt.length,input_bytes:referenceBytes.byteLength},"@cf/runwayml/stable-diffusion-v1-5-img2img",{
               prompt:continuityPrompt,
-              image:Array.from(referenceBytes),strength,guidance:7.5,num_steps:20,width:768,height:1344,
+              image:Array.from(referenceBytes),strength,guidance:7.5,num_steps:20,width:PORTRAIT_WIDTH,height:PORTRAIT_HEIGHT,
               negative_prompt:"different character, changed face, changed hairstyle, changed outfit, inconsistent art style, duplicate people, collage, split screen, text, watermark"
             });
             bytes=await readImageResult(result);
           }catch(referenceError){
             if(isAIQuotaStop(referenceError)||[401,402,403,429].includes(Number(referenceError?.status))||/8007|safety filter|nsfw|billing|quota|rate limit/i.test(String(referenceError?.message||"")))throw referenceError;
             continuityFallback=String(referenceError.message||referenceError).slice(0,240);
-            const fallbackResult=await runTrackedAI(env,{user_id:user.id,project_id:projectId,generation_id:generationId,stage:"visuals",input_characters:prompt.length},"@cf/black-forest-labs/flux-1-schnell",{prompt,steps:4});
-            bytes=await readImageResult(fallbackResult);actualModel="@cf/black-forest-labs/flux-1-schnell";continuityMode="text-fallback";
+            const fallbackResult=await runTrackedAI(env,{user_id:user.id,project_id:projectId,generation_id:generationId,stage:"visuals",input_characters:prompt.length},PORTRAIT_TEXT_MODEL,portraitInput(prompt));
+            bytes=await readImageResult(fallbackResult);actualModel=PORTRAIT_TEXT_MODEL;continuityMode="text-fallback";
           }
-        }else{const result=await runTrackedAI(env,{user_id:user.id,project_id:projectId,generation_id:generationId,stage:"visuals",input_characters:prompt.length},"@cf/black-forest-labs/flux-1-schnell",{prompt,steps:4});bytes=await readImageResult(result);}
+        }else{const result=await runTrackedAI(env,{user_id:user.id,project_id:projectId,generation_id:generationId,stage:"visuals",input_characters:prompt.length},PORTRAIT_TEXT_MODEL,portraitInput(prompt));bytes=await readImageResult(result);}
         const mimeType=imageMime(bytes);
         if(!mimeType)throw new Error("Image model returned an unsupported, malformed or oversized image.");
+        const dimensions=validatePortraitImage(bytes);
         const contentHash=await imageFingerprint(bytes);
         const duplicate=await env.DB.prepare("SELECT id FROM generations WHERE project_id=? AND user_id=? AND stage='visuals' AND status='completed' AND json_extract(output_json,'$.scene_number')<>? AND json_extract(output_json,'$.content_sha256')=? LIMIT 1").bind(projectId,user.id,sceneNumber,contentHash).first();
         if(duplicate)throw new Error("Generated image duplicates another scene; no duplicate asset saved.");
@@ -2674,7 +2720,7 @@ async function handle(request, env) {
         // Scene one becomes the persistent character-reference frame. Reuse it instead of
         // generating an extra portrait, keeping image-generation cost and storage low.
         const characterReferenceObjectKey=referenceObjectKey||objectKey;
-        const output={object_key:objectKey,mime_type:mimeType,bytes:bytes.byteLength,content_sha256:contentHash,visual_direction_version:visualDirectionVersion,camera_hint:shotHint,character_ids:sceneCharacters.map(c=>c.id).filter(Boolean),character_dna_version:CHARACTER_DNA_VERSION,cast_conditioning:sceneCharacters.length>1?(groupReference&&continuityMode==="image-to-image"?"matched_group_reference":"balanced_text_cast"):sceneCharacters.length===1?(selectedCharacterReferenceId&&continuityMode==="image-to-image"?"individual_reference":"single_cast_prompt"):"no_named_cast",group_reference_verified:Boolean(groupReference&&continuityMode==="image-to-image"),provider:"cloudflare-workers-ai",model:actualModel,scene_number:sceneNumber,prompt,continuity_mode:continuityMode,reference_source:referenceSource,reference_object_key:referenceObjectKey,reference_strength:referenceStrength,character_reference_object_key:characterReferenceObjectKey,character_reference_source:referenceSource==="individual_character_reference"?"individual_character_reference":referenceObjectKey?"reused_existing_anchor":"scene_1_anchor",character_reference_id:selectedCharacterReferenceId,continuity_fallback_error:continuityFallback};
+        const output={object_key:objectKey,mime_type:mimeType,bytes:bytes.byteLength,content_sha256:contentHash,visual_direction_version:visualDirectionVersion,image_profile:PORTRAIT_IMAGE_PROFILE,width:dimensions.width,height:dimensions.height,camera_hint:shotHint,character_ids:sceneCharacters.map(c=>c.id).filter(Boolean),character_dna_version:CHARACTER_DNA_VERSION,cast_conditioning:sceneCharacters.length>1?(groupReference&&continuityMode==="image-to-image"?"matched_group_reference":"balanced_text_cast"):sceneCharacters.length===1?(selectedCharacterReferenceId&&continuityMode==="image-to-image"?"individual_reference":"single_cast_prompt"):"no_named_cast",group_reference_verified:Boolean(groupReference&&continuityMode==="image-to-image"),provider:"cloudflare-workers-ai",model:actualModel,scene_number:sceneNumber,prompt,continuity_mode:continuityMode,reference_source:referenceSource,reference_object_key:referenceObjectKey,reference_strength:referenceStrength,character_reference_object_key:characterReferenceObjectKey,character_reference_source:referenceSource==="individual_character_reference"?"individual_character_reference":referenceObjectKey?"reused_existing_anchor":"scene_1_anchor",character_reference_id:selectedCharacterReferenceId,continuity_fallback_error:continuityFallback};
         await env.DB.prepare("UPDATE generations SET status='completed',output_json=?,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(JSON.stringify(output),generationId,user.id).run();
         return json({ok:true,generation_id:generationId,visual:{generation_id:generationId,...output}},201);      }catch(error){
         await env.DB.prepare("UPDATE generations SET status='failed',error_message=?,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(String(error.message||error).slice(0,500),generationId,user.id).run();
@@ -3131,7 +3177,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, calendarInput, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot, selectSocialConnection };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, calendarInput, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot, selectSocialConnection };
 
 export default {
   async queue(batch, env) {
