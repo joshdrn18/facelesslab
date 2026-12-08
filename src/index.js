@@ -1,5 +1,5 @@
 import {CONTINUITY_QC_PROFILE,sceneContinuityManifest,continuityFingerprint,resolveSceneCast} from "./continuity-qc.js";
-import {normalizePronunciations,applyPronunciations} from "./pronunciation.js";
+import {normalizePronunciations,applyPronunciations,mergePronunciations,normalizeVoiceNarration,safeCaptionAliases,restoreCaptionText,restoreCaptionWords} from "./pronunciation.js";
 
 const json = (data, status = 200, headers = {}) =>
   new Response(JSON.stringify(data), {
@@ -972,6 +972,7 @@ async function generateScriptWithProviders(env, project, continuation = null) {
       "ESTABLISHED WORLD STYLE: "+String(continuation.world_bible||"").slice(0,800),
       "ESTABLISHED LOCATIONS: "+JSON.stringify((Array.isArray(continuation.world_locations)?continuation.world_locations:[]).slice(0,12).map(normalizeLocationDNA)).slice(0,2200),
       "CURRENT COSTUME AND EQUIPMENT STATE: " + JSON.stringify(continuation.equipment_state||{}).slice(0,1600),
+      "ESTABLISHED PRONUNCIATIONS — retain these exact term/spoken pairs when applicable: " + JSON.stringify(normalizePronunciations(continuation.pronunciation_dictionary)),
       "LAST SHOT VISUAL DESCRIPTION: " + String(continuation.previous_ending_visual_prompt || "").slice(0,800),
       "CONTINUITY RULES: Open on the same moment, place and action where the previous episode ended. Carry forward unresolved actions and emotional stakes. Do not repeat the opening, summarize the previous episode, change character identities, outfits or visual world without story reason, or resolve the cliffhanger immediately. Advance the plot naturally. Make the final scene lead clearly into a possible next episode. Return updated series_summary, character_bible and ending_state for the next continuation."
     ] : [])
@@ -984,6 +985,7 @@ async function generateScriptWithProviders(env, project, continuation = null) {
       const script=await runTextProvider(env,provider,prompt);
       const quality=inspectScriptQuality(script,project,continuation);
       if(!quality.passed)throw providerFailure("SCRIPT_QUALITY_REJECTED",0,"Script quality gate rejected: "+quality.errors.join(", "));
+      script.pronunciation_dictionary=mergePronunciations(continuation?.pronunciation_dictionary,script.pronunciation_dictionary);
       return {script,quality,provider:provider.name,model:provider.model};
     }
     catch(error){
@@ -1109,18 +1111,7 @@ async function processVoiceQueueMessage(message, env) {
   const script=JSON.parse(scriptRow.output_json);
   // Normalize narration for Aura-2 while preserving its wording and sentence order.
   const rawNarration=String(script.narration||(script.scenes||[]).map(s=>s.voiceover||"").join(" "));
-  const normalizedNarration=rawNarration
-    .replace(/\\r\\n?/g,"\\n")
-    .replace(/[\\u2018\\u2019]/g,"'")
-    .replace(/[\\u201C\\u201D]/g,'"')
-    .replace(/[\\u2013\\u2014]/g,", ")
-    .replace(/\\.{4,}/g,"...")
-    .replace(/[ \\t]+/g," ")
-    .replace(/ *\\n+ */g,"\\n")
-    .replace(/\\s+([,.;!?])/g,"$1")
-    .replace(/([,;:])(?=\\S)/g,"$1 ")
-    .replace(/([.!?])(?=[A-Z])/g,"$1 ")
-    .trim();
+  const normalizedNarration=normalizeVoiceNarration(rawNarration);
   const pronunciation=applyPronunciations(normalizedNarration,input.pronunciation_dictionary);
   const narration=pronunciation.text;
   if(!narration||narration.length>2000)throw new Error("Narration is empty or exceeds the 2,000 character per request limit after pronunciation processing.");
@@ -2527,7 +2518,7 @@ async function handle(request, env) {
       const script=JSON.parse(scriptRow.output_json),narration=String(script.narration||(script.scenes||[]).map(s=>s.voiceover||"").join(" ")).trim();
       if(!narration)return json({ok:false,error:"The saved script has no narration text."},422);
       const pronunciationDictionary=normalizePronunciations(script.pronunciation_dictionary);
-      const spokenNarration=applyPronunciations(narration,pronunciationDictionary).text;
+      const spokenNarration=applyPronunciations(normalizeVoiceNarration(narration),pronunciationDictionary).text;
       if(narration.length>2000||spokenNarration.length>2000)return json({ok:false,error:"Narration is too long for one voice request (maximum 2,000 characters after pronunciation processing). Shorten the script and try again."},413);
       const pending=await env.DB.prepare("SELECT id,status FROM generations WHERE project_id=? AND user_id=? AND stage='voice' AND json_extract(input_json,'$.script_generation_id')=? AND status IN ('queued','processing') ORDER BY created_at DESC LIMIT 1").bind(projectId,user.id,scriptRow.id).first();
       if(pending)return json({ok:true,queued:true,generation_id:pending.id,status:pending.status},202);
@@ -2941,8 +2932,10 @@ async function handle(request, env) {
         const rawResult = await runTrackedAI(env,{user_id:user.id,project_id:projectId,generation_id:generationId,stage:"subtitles",input_bytes:audioBytes.byteLength},"@cf/openai/whisper",{ audio: Array.from(audioBytes) });
         const transcription = rawResult?.response || rawResult || {};
         const rawWords = Array.isArray(transcription.words) ? transcription.words : (Array.isArray(transcription.segments) ? transcription.segments.flatMap(segment => Array.isArray(segment.words) ? segment.words : []) : []);
-        const words = rawWords.map(item => ({ word: String(item.word || "").trim(), start: Number(item.start), end: Number(item.end) }))
+        const captionAliases=safeCaptionAliases(sourceNarration,voiceMeta.pronunciation_dictionary);
+        const recognizedWords = rawWords.map(item => ({ word: String(item.word || "").trim(), start: Number(item.start), end: Number(item.end) }))
           .filter(item => item.word && Number.isFinite(item.start) && Number.isFinite(item.end) && item.end > item.start && item.start >= 0);
+        const words=restoreCaptionWords(recognizedWords,captionAliases);
         let cues = [];
         if (words.length) {
           // Build compact, phrase-level captions from Whisper word timestamps.
@@ -2986,12 +2979,13 @@ async function handle(request, env) {
             if (timingIndex < 0) continue;
             const times = rows[timingIndex].split("-->");
             const cueStart = parseVttTime(times[0]), cueEnd = parseVttTime(times[1] || "");
-            const caption = rows.slice(timingIndex + 1).join(" ").trim();
+            const caption = restoreCaptionText(rows.slice(timingIndex + 1).join(" ").trim(),captionAliases);
             if (caption && Number.isFinite(cueStart) && Number.isFinite(cueEnd) && cueEnd > cueStart) cues.push({ index: cues.length + 1, start: Number(cueStart.toFixed(3)), end: Number(cueEnd.toFixed(3)), text: caption });
           }
         }
         if (!cues.length) throw new Error("Speech recognition returned no usable timestamps. Please regenerate the voice-over and retry subtitles.");
-        const whisperTranscript = String(transcription.text || cues.map(cue => cue.text).join(" ")).trim();
+        const rawWhisperTranscript = String(transcription.text || cues.map(cue => cue.text).join(" ")).trim();
+        const whisperTranscript = restoreCaptionText(rawWhisperTranscript,captionAliases);
         const normalizeForMatch = value => String(value || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter(token => token.length > 1);
         const expectedTokens = normalizeForMatch(sourceNarration);
         const heardTokens = normalizeForMatch(whisperTranscript);
@@ -3052,7 +3046,7 @@ async function handle(request, env) {
         const duration = Number(Math.max(...cues.map(cue => cue.end)).toFixed(3));
         if (!Number.isFinite(duration) || duration <= 0) throw new Error("Subtitle timing is invalid. Regenerate the voice-over and try again.");
         const bilingualReady = cues.length > 0 && cues.every(cue => String(cue.text_id || "").trim());
-        const subtitleData = { format: "webvtt", timing: timingMode, source: subtitleSource, model: "@cf/openai/whisper", languages: bilingualReady ? ["en", "id"] : ["en"], translation: { status: bilingualReady ? "complete" : "pending", language: "id", language_name: "Bahasa Indonesia", provider: subtitleTranslation.provider, model: subtitleTranslation.model, error: subtitleTranslation.error || null }, duration_seconds: duration, word_count: words.length || Number(transcription.word_count) || 0, transcript: whisperTranscript.slice(0, 12000), script_match_score: Number(matchScore.toFixed(3)), quality_check: matchScore < 0.72 ? "low-whisper-match-script-fallback-used" : "whisper-transcript-accepted", cues };
+        const subtitleData = { format: "webvtt", timing: timingMode, source: subtitleSource, model: "@cf/openai/whisper", languages: bilingualReady ? ["en", "id"] : ["en"], translation: { status: bilingualReady ? "complete" : "pending", language: "id", language_name: "Bahasa Indonesia", provider: subtitleTranslation.provider, model: subtitleTranslation.model, error: subtitleTranslation.error || null }, duration_seconds: duration, word_count: recognizedWords.length || Number(transcription.word_count) || 0, transcript: whisperTranscript.slice(0, 12000), raw_transcript: rawWhisperTranscript.slice(0,12000), pronunciation_aliases:captionAliases.length, script_match_score: Number(matchScore.toFixed(3)), quality_check: matchScore < 0.72 ? "low-whisper-match-script-fallback-used" : "whisper-transcript-accepted", cues };
         await env.DB.prepare("UPDATE generations SET status='completed', input_json=?, output_json=?, updated_at=unixepoch() WHERE id=? AND user_id=?").bind(JSON.stringify({ source: "saved voice-over audio", timing: timingMode, model: "@cf/openai/whisper", audio_bytes: audioBytes.byteLength, script_match_score: Number(matchScore.toFixed(3)), subtitle_source: subtitleSource, translation_provider: subtitleTranslation.provider, translation_model: subtitleTranslation.model, translation_status: bilingualReady ? "complete" : "pending", languages: bilingualReady ? ["en", "id"] : ["en"] }), JSON.stringify(subtitleData), generationId, user.id).run();
         return json({ ok: true, subtitles: subtitleData, generation_id: generationId }, 201);
       } catch (error) {
@@ -3103,6 +3097,7 @@ async function handle(request, env) {
         previous_title:previousScript.title||parent.title,
         previous_characters:(Array.isArray(previousScript.characters)?previousScript.characters:[]).slice(0,8).map(characterContinuitySnapshot).filter(c=>c.id&&c.name&&c.visual_identity),
         equipment_state:previousScript.equipment_state||{},
+        pronunciation_dictionary:mergePronunciations(priorContinuity.pronunciation_dictionary,previousScript.pronunciation_dictionary),
         world_bible:String(previousScript.world_bible||priorContinuity.world_bible||"").slice(0,800),
         world_locations:(Array.isArray(previousScript.world_locations)?previousScript.world_locations:Array.isArray(priorContinuity.world_locations)?priorContinuity.world_locations:[]).slice(0,24).map(normalizeLocationDNA).filter(l=>l.id&&l.name),
         previous_narration:String(previousScript.narration||"").slice(-2600),
