@@ -929,6 +929,64 @@ function calendarInput(body,now=new Date()){
  return {date,slot,timezone:"Asia/Jakarta"};
 }
 
+function titleAndSeriesPlan(topic,history){
+ const subject=String(topic||"").replace(/\s+/g," ").trim().slice(0,200);
+ const parse=value=>{
+  const match=String(value||"").match(/\b(?:part|episode|ep)\s*[-:#]?\s*(\d{1,6})\b/i);
+  if(!match)return null;
+  const base=topicKey(String(value).replace(match[0],""));
+  return base?{base,number:Number(match[1])}:null;
+ };
+ const serial=parse(subject);
+ const episodes=new Set();
+ for(const row of (Array.isArray(history)?history:[]).slice(0,200)){
+  const prior=parse(row?.topic||row?.title);
+  if(serial&&prior?.base===serial.base)episodes.add(prior.number);
+ }
+ const sorted=[...episodes].sort((a,b)=>a-b),latest=sorted.at(-1)??null;
+ const warnings=[];
+ if(subject.length>100)warnings.push("TITLE_EXCEEDS_100_CHARACTERS");
+ if(/!{2,}|\?{2,}/.test(subject))warnings.push("EXCESSIVE_PUNCTUATION");
+ if(/\b(?:guaranteed viral|100% guaranteed|must watch|you won't believe)\b/i.test(subject))warnings.push("UNSUPPORTED_PROMISE_OR_GENERIC_CLICKBAIT");
+ if(serial&&latest!==null&&serial.number>latest+1)warnings.push("SERIES_NUMBER_GAP");
+ if(serial&&episodes.has(serial.number))warnings.push("EPISODE_NUMBER_ALREADY_OBSERVED");
+ const clean=subject.replace(/[!?]{2,}/g,m=>m[0]);
+ const candidates=[...new Set([subject,clean])].filter(t=>t.length>0&&t.length<=100);
+ return {profile:"editorial-title-series-v1",title:{original:subject,candidates,warnings,needs_revision:subject.length>100||warnings.includes("UNSUPPORTED_PROMISE_OR_GENERIC_CLICKBAIT"),brief:"Use a specific story event or verified fact, place the main subject early, preserve the supplied episode number, and avoid unsupported promises. Do not invent plot events."},series:serial?{requested_episode:serial.number,observed_episodes:sorted,latest_observed_episode:latest,predecessor_observed:episodes.has(serial.number-1),status:episodes.has(serial.number)?"already_observed":latest===null?"unverified":serial.number===latest+1?"candidate_continuation":serial.number>latest+1?"gap_review":"out_of_order_review",requires_approved_predecessor:true}:null,note:"Observed topic numbers do not prove publication, story lineage or approval. Title suggestions are formatting checks, not predicted click-through rates."};
+}
+function previewEditorialCalendar(items,now=new Date(),days=7){
+ if(!Number.isFinite(now.getTime())||![3,7,14].includes(days))throw Error("Invalid editorial calendar window");
+ const rows=(Array.isArray(items)?items:[]).slice(0,100),taken=new Map();
+ for(const row of rows){
+  if(row?.status!=="planned")continue;
+  const slot=calendarInput({date:row.planned_date,slot:row.planned_slot},now);
+  if(slot)taken.set(slot.date+":"+slot.slot,row);
+ }
+ const today=new Date(now.getTime()+7*3600000).toISOString().slice(0,10);
+ const slots=[];
+ for(let d=0;d<days;d++){
+  const date=new Date(Date.parse(today+"T00:00:00Z")+d*86400000).toISOString().slice(0,10);
+  for(const hour of [12,20]){
+   const slot=calendarInput({date,slot:hour},now);
+   if(slot)slots.push({...slot,existing:taken.get(date+":"+hour)||null});
+  }
+ }
+ const drafts=rows.filter(r=>r?.status==="draft"&&r.id&&r.topic).sort((a,b)=>Number(a.updated_at||0)-Number(b.updated_at||0)||String(a.id).localeCompare(String(b.id)));
+ const seen=new Set(),eligible=[];
+ for(const draft of drafts){
+  const key=topicKey(draft.topic);if(!key||seen.has(key))continue;seen.add(key);
+  // Series episodes need lineage review before assigning a slot.
+  if(/\b(?:part|episode|ep)\s*[-:#]?\s*\d+\b/i.test(draft.topic))continue;
+  eligible.push(draft);
+ }
+ let index=0;
+ const proposals=slots.map(slot=>{
+  const row=slot.existing||eligible[index++];
+  return {date:slot.date,slot:slot.slot,status:slot.existing?"planned":row?"proposed":"empty",item:row?{id:row.id,topic:row.topic,style:row.style}:null};
+ });
+ return {profile:"editorial-calendar-preview-v1",timezone:"Asia/Jakarta",days,slots:proposals,series_review_required:drafts.filter(r=>/\b(?:part|episode|ep)\s*[-:#]?\s*\d+\b/i.test(r.topic)).map(r=>({id:r.id,topic:r.topic})),review_only:true,note:"Proposals use unoccupied editorial slots only. They do not reserve publishing jobs, generate content or modify existing schedules."};
+}
+
 async function commandCenterSnapshot(env,now=Date.now()){
  const date=new Date(now).toISOString().slice(0,10),seconds=Math.floor(now/1000);
  const section=async fn=>{try{return {available:true,...await fn()};}catch{return {available:false};}};
@@ -2295,7 +2353,7 @@ async function handle(request, env) {
     // Editorial planning only: no project creation, AI inference, queue or publish side effects.
     if(path==="/api/content/backlog"&&method==="GET"){
       const rows=await env.DB.prepare("SELECT id,topic,hook,style,status,planned_date,planned_slot,updated_at FROM content_backlog WHERE user_id=? AND status<>'archived' ORDER BY CASE WHEN status='planned' THEN 0 ELSE 1 END,planned_date,planned_slot,updated_at DESC LIMIT 100").bind(user.id).all();
-      return json({ok:true,timezone:"Asia/Jakarta",items:rows.results||[]});
+      return json({ok:true,timezone:"Asia/Jakarta",items:rows.results||[],calendar_preview:previewEditorialCalendar(rows.results||[])});
     }
     if(path==="/api/content/backlog"&&method==="POST"){
       const body=await request.json().catch(()=>null),topic=String(body?.topic||"").replace(/\s+/g," ").trim(),style=String(body?.style||"anime");
@@ -2305,13 +2363,14 @@ async function handle(request, env) {
       const history=await env.DB.prepare("SELECT topic FROM projects WHERE user_id=? ORDER BY created_at DESC LIMIT 100").bind(user.id).all();
       const originality=inspectTopic(topic,[...(existing.results||[]),...(history.results||[])]);
       const hooks=draftHooks(topic,style);
-      if(body?.preview===true)return json({ok:true,originality,hooks});
+      const title_series=titleAndSeriesPlan(topic,[...(existing.results||[]),...(history.results||[])]);
+      if(body?.preview===true)return json({ok:true,originality,hooks,title_series});
       if(originality.exact_duplicate&&body?.acknowledge_duplicate!==true)return json({ok:false,error:"Topic already exists in recent history. Review before adding.",originality},409);
       const hook=String(body?.hook||hooks[0]).trim();
       if(!hook||hook.length>500)return json({ok:false,error:"Invalid hook brief."},400);
       const claim=await env.DB.prepare("INSERT INTO content_backlog(id,user_id,topic,topic_key,hook,style) SELECT ?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM content_backlog WHERE user_id=? AND status<>'archived')<100 ON CONFLICT(user_id,topic_key) DO NOTHING").bind(crypto.randomUUID(),user.id,topic,key,hook,style,user.id).run();
       if(Number(claim.meta?.changes||0)!==1)return json({ok:false,error:"Duplicate backlog topic or active backlog limit reached."},409);
-      return json({ok:true,originality,hooks},201);
+      return json({ok:true,originality,hooks,title_series},201);
     }
     const editorialMatch=path.match(/^\/api\/content\/backlog\/([a-f0-9-]{36})$/);
     if(editorialMatch&&method==="PATCH"){
@@ -3346,7 +3405,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, calendarInput, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot, selectSocialConnection };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, calendarInput, titleAndSeriesPlan, previewEditorialCalendar, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot, selectSocialConnection };
 
 export default {
   async queue(batch, env) {
