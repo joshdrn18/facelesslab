@@ -2,10 +2,10 @@ name: FacelessLab Phase 1 Safety Tests
 on:
   push:
     branches: ['upgrade/phase-1-safety']
-    paths: ['src/**', 'public/index.html', 'tests/**', 'migrations/**', 'scripts/native-cinematic-render.mjs', 'scripts/scene-parallax.mjs', 'scripts/scene-grading.mjs', 'scripts/scene-atmosphere.mjs', 'scripts/scene-transitions.mjs', 'scripts/scene-similarity.mjs', 'scripts/speech-timeline.mjs', 'scripts/media-quality-inspector.mjs', 'scripts/render-saved-episode.mjs', 'scripts/auto-produce.mjs', '.github/workflows/auto-production.yml', '.github/workflows/phase-1-safety.yml']
+    paths: ['src/**', 'public/index.html', 'tests/**', 'migrations/**', 'scripts/native-cinematic-render.mjs', 'scripts/scene-parallax.mjs', 'scripts/scene-grading.mjs', 'scripts/scene-atmosphere.mjs', 'scripts/scene-transitions.mjs', 'scripts/scene-composition.mjs', 'scripts/scene-similarity.mjs', 'scripts/speech-timeline.mjs', 'scripts/media-quality-inspector.mjs', 'scripts/render-saved-episode.mjs', 'scripts/auto-produce.mjs', '.github/workflows/auto-production.yml', '.github/workflows/phase-1-safety.yml']
   pull_request:
     branches: [main]
-    paths: ['src/**', 'public/index.html', 'tests/**', 'migrations/**', 'scripts/native-cinematic-render.mjs', 'scripts/scene-parallax.mjs', 'scripts/scene-grading.mjs', 'scripts/scene-atmosphere.mjs', 'scripts/scene-transitions.mjs', 'scripts/scene-similarity.mjs', 'scripts/speech-timeline.mjs', 'scripts/media-quality-inspector.mjs', 'scripts/render-saved-episode.mjs', 'scripts/auto-produce.mjs', '.github/workflows/auto-production.yml', '.github/workflows/phase-1-safety.yml']
+    paths: ['src/**', 'public/index.html', 'tests/**', 'migrations/**', 'scripts/native-cinematic-render.mjs', 'scripts/scene-parallax.mjs', 'scripts/scene-grading.mjs', 'scripts/scene-atmosphere.mjs', 'scripts/scene-transitions.mjs', 'scripts/scene-composition.mjs', 'scripts/scene-similarity.mjs', 'scripts/speech-timeline.mjs', 'scripts/media-quality-inspector.mjs', 'scripts/render-saved-episode.mjs', 'scripts/auto-produce.mjs', '.github/workflows/auto-production.yml', '.github/workflows/phase-1-safety.yml']
 permissions:
   contents: read
 concurrency:
@@ -35,4 +35,4 @@ jobs:
       - name: Run offline cinematic render tests
         run: |
           node --check scripts/auto-produce.mjs
-          node --test tests/native-cinematic-render.test.mjs tests/render-saved-episode.test.mjs tests/media-quality-inspector.test.mjs tests/scene-similarity.test.mjs tests/speech-timeline.test.mjs tests/scene-parallax.test.mjs tests/scene-grading.test.mjs tests/scene-atmosphere.test.mjs tests/scene-transitions.test.mjs
+          node --test tests/native-cinematic-render.test.mjs tests/render-saved-episode.test.mjs tests/media-quality-inspector.test.mjs tests/scene-similarity.test.mjs tests/speech-timeline.test.mjs tests/scene-parallax.test.mjs tests/scene-grading.test.mjs tests/scene-atmosphere.test.mjs tests/scene-transitions.test.mjs tests/scene-composition.test.mjs
