@@ -577,7 +577,7 @@ function balancedCastPrompt(characters,budget=720){
   const room=Math.max(0,per-label.length-22);
   const identity=clean(c.visual_identity,Math.floor(room*.50));
   const outfit=clean(c.signature_outfit,Math.floor(room*.30));
-  const features=clean([c.distinctive_features,c.signature_equipment,c.equipment_condition].filter(Boolean).join(", "),Math.floor(room*.20));
+  const features=clean([c.signature_equipment,c.equipment_condition,c.distinctive_features].filter(Boolean).join(", "),Math.floor(room*.20));
   return label+identity+", outfit "+outfit+", features "+features;
  }).join("; ");
 }
@@ -598,7 +598,7 @@ function visualBrief({project,script,scene,sceneIndex,continuation,previousScene
  const visual=clean(scene?.visual_prompt,380),moment=clean(scene?.voiceover,180);
  const shotHint=/\b(wide shot|establishing shot|panorama|aerial)\b/i.test(visual)?"Wide establishing shot":/\b(close.up|macro)\b/i.test(visual)?"Intimate close-up":/\b(tracking|chase|running)\b/i.test(visual)?"Dynamic medium tracking shot": ["Wide establishing shot","Medium action shot","Close-up detail","Low-angle shot","Over-the-shoulder","Wide consequence shot","Emotional final shot"][Math.max(0,sceneIndex)%7];
  const style=anime?"Premium original 2D anime film still, expressive cel shading, painted environment, consistent linework and palette.":"Cinematic photorealistic film still, natural anatomy, motivated lighting, coherent lens and color grade.";
- const mandatory="Vertical 9:16. One location, one clear focal action, one instant. Keep recurring faces, hair, wardrobe and accessories unchanged. No extra characters, repeated composition, collage, panels, text, logos, watermarks or malformed anatomy.";
+ const mandatory="Vertical 9:16. One location, one clear focal action, one instant. Preserve recurring faces and hair; follow the current cast lock for wardrobe and accessories. No extra characters, repeated composition, collage, panels, text, logos, watermarks or malformed anatomy.";
  const parts=[style,mandatory,"Narrated action: "+moment,"Visual brief: "+visual,"Camera: "+shotHint+". Layered depth and a readable silhouette; leave lower frame clear for captions."];
  let prompt=parts.join(" ");
  const append=(label,value,max)=>{
@@ -611,7 +611,7 @@ function visualBrief({project,script,scene,sceneIndex,continuation,previousScene
  if(sceneIndex===0&&continuation)append("Previous ending: ",continuation.ending_state||continuation.previous_ending_visual_prompt,170);
  append("Character bible: ",script?.character_bible||continuation?.character_bible,200);
  append("Previous action (do not repeat): ",previousScene?.voiceover,100);
- const continuityPrompt=prompt+" Reference: retain character identity and art direction; change pose, framing and action. Never copy the reference composition.";
+ const continuityPrompt=prompt+" Reference: retain character identity and art direction. Current cast lock overrides reference clothing, gear and condition. Change pose, framing and action; never copy the reference composition.";
  return {prompt,continuityPrompt,sceneCharacters,version:VISUAL_DIRECTION_VERSION,shotHint};
 }
 const PORTRAIT_IMAGE_PROFILE="portrait-9x16-v1";
@@ -2760,7 +2760,7 @@ async function handle(request, env) {
         // Scene one becomes the persistent character-reference frame. Reuse it instead of
         // generating an extra portrait, keeping image-generation cost and storage low.
         const characterReferenceObjectKey=referenceObjectKey||objectKey;
-        const output={object_key:objectKey,mime_type:mimeType,bytes:bytes.byteLength,content_sha256:contentHash,visual_direction_version:visualDirectionVersion,image_profile:PORTRAIT_IMAGE_PROFILE,width:dimensions.width,height:dimensions.height,camera_hint:shotHint,character_ids:sceneCharacters.map(c=>c.id).filter(Boolean),character_dna_version:CHARACTER_DNA_VERSION,cast_conditioning:sceneCharacters.length>1?(groupReference&&continuityMode==="image-to-image"?"matched_group_reference":"balanced_text_cast"):sceneCharacters.length===1?(selectedCharacterReferenceId&&continuityMode==="image-to-image"?"individual_reference":"single_cast_prompt"):"no_named_cast",group_reference_verified:Boolean(groupReference&&continuityMode==="image-to-image"),provider:"cloudflare-workers-ai",model:actualModel,scene_number:sceneNumber,prompt,continuity_mode:continuityMode,reference_source:referenceSource,reference_object_key:referenceObjectKey,reference_strength:referenceStrength,character_reference_object_key:characterReferenceObjectKey,character_reference_source:referenceSource==="individual_character_reference"?"individual_character_reference":referenceObjectKey?"reused_existing_anchor":"scene_1_anchor",character_reference_id:selectedCharacterReferenceId,continuity_fallback_error:continuityFallback};
+        const output={object_key:objectKey,mime_type:mimeType,bytes:bytes.byteLength,content_sha256:contentHash,visual_direction_version:visualDirectionVersion,image_profile:PORTRAIT_IMAGE_PROFILE,width:dimensions.width,height:dimensions.height,camera_hint:shotHint,character_ids:sceneCharacters.map(c=>c.id).filter(Boolean),character_dna_version:CHARACTER_DNA_VERSION,equipment_continuity_version:EQUIPMENT_CONTINUITY_VERSION,character_equipment:Object.fromEntries(sceneCharacters.map(c=>[c.id,normalizeEquipmentState(scene?.character_equipment?.[c.id],c)])),cast_conditioning:sceneCharacters.length>1?(groupReference&&continuityMode==="image-to-image"?"matched_group_reference":"balanced_text_cast"):sceneCharacters.length===1?(selectedCharacterReferenceId&&continuityMode==="image-to-image"?"individual_reference":"single_cast_prompt"):"no_named_cast",group_reference_verified:Boolean(groupReference&&continuityMode==="image-to-image"),provider:"cloudflare-workers-ai",model:actualModel,scene_number:sceneNumber,prompt,continuity_mode:continuityMode,reference_source:referenceSource,reference_object_key:referenceObjectKey,reference_strength:referenceStrength,character_reference_object_key:characterReferenceObjectKey,character_reference_source:referenceSource==="individual_character_reference"?"individual_character_reference":referenceObjectKey?"reused_existing_anchor":"scene_1_anchor",character_reference_id:selectedCharacterReferenceId,continuity_fallback_error:continuityFallback};
         await env.DB.prepare("UPDATE generations SET status='completed',output_json=?,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(JSON.stringify(output),generationId,user.id).run();
         return json({ok:true,generation_id:generationId,visual:{generation_id:generationId,...output}},201);      }catch(error){
         await env.DB.prepare("UPDATE generations SET status='failed',error_message=?,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(String(error.message||error).slice(0,500),generationId,user.id).run();
