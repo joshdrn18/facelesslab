@@ -23,18 +23,21 @@ export function speechAlignedWeights(scenes,cues,duration){
   if(!words)return null;
   for(const word of words){
    const tokens=normalize(word.text);
-   if(tokens.length!==1)return null;
+   if(!tokens.length||tokens.length>12)return null;
    if(all.length&&word.start<all.at(-1).end-.001)return null;
-   all.push({...word,token:tokens[0]});
+   all.push({...word,tokens});
   }
  }
  const expected=scenes.map(s=>normalize(s.voiceover));
- if(expected.some(s=>!s.length)||expected.flat().join(' ')!==all.map(w=>w.token).join(' '))return null;
- let index=0,prev=0;
+ if(expected.some(s=>!s.length)||expected.flat().join(' ')!==all.flatMap(w=>w.tokens).join(' '))return null;
+ let group=0,consumed=0,required=0,prev=0;
  const weights=[];
  for(let i=0;i<expected.length;i++){
-  index+=expected[i].length;
-  const end=i===expected.length-1?duration:(all[index-1].end+all[index].start)/2;
+  required+=expected[i].length;
+  while(group<all.length&&consumed<required){consumed+=all[group].tokens.length;group++;}
+  // A merged pronunciation group may not be split at an invented time.
+  if(consumed!==required)return null;
+  const end=i===expected.length-1?duration:(all[group-1].end+all[group].start)/2;
   if(end-prev<.12)return null;
   weights.push(end-prev);prev=end;
  }

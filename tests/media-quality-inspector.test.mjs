@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp,rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { inspectScanLog,evaluateMediaQuality,inspectMedia } from '../scripts/media-quality-inspector.mjs';
+import { inspectScanLog,evaluateMediaQuality,inspectMedia,parseAudioLoudness,evaluateAudioLoudness } from '../scripts/media-quality-inspector.mjs';
 
 const expected={width:480,height:854,fps:24};
 const video={width:480,height:854,codec_name:'h264',pix_fmt:'yuv420p',avg_frame_rate:'24/1',duration:'10'};
@@ -51,9 +51,29 @@ test('real FFmpeg detects black frames and missing narration', {timeout:120000},
   assert.equal(good.metrics.temporal.cadence.frames,96);
   assert.equal(good.metrics.temporal.visual.frames,96);
   assert.ok(good.metrics.temporal.scan_elapsed_ms>=0);
+  assert.ok(Number.isFinite(good.metrics.audio_loudness.integrated_lufs));
+  assert.ok(Number.isFinite(good.metrics.audio_loudness.true_peak_dbfs));
   const dark=inspectMedia(create('black',black,tone),expected);
   assert.ok(dark.errors.includes('EXCESSIVE_BLACK_FRAMES'),JSON.stringify(dark));
+  const faint=inspectMedia(create('faint',moving,tone+',volume=0.1'),expected);
+  assert.ok(faint.errors.includes('NARRATION_TOO_QUIET'),JSON.stringify(faint));
   const quiet=inspectMedia(create('silent',moving,silent),expected);
   assert.ok(quiet.errors.includes('EXCESSIVE_AUDIO_SILENCE'),JSON.stringify(quiet));
  }finally{await rm(dir,{recursive:true,force:true});}
+});
+
+test('final EBU R128 summary parses measured signal and rejects unavailable data',()=>{
+ const log='Integrated loudness:\n I: -16.2 LUFS\n Threshold: -26.1 LUFS\n Loudness range:\n LRA: 3.2 LU\n True peak:\n Peak: -1.4 dBFS';
+ assert.deepEqual(parseAudioLoudness(log),{integrated_lufs:-16.2,loudness_range_lu:3.2,true_peak_dbfs:-1.4});
+ assert.deepEqual(evaluateAudioLoudness(parseAudioLoudness(log)),{errors:[],warnings:[]});
+ assert.equal(parseAudioLoudness('incomplete'),null);
+ assert.ok(evaluateAudioLoudness(null).errors.includes('AUDIO_LOUDNESS_UNAVAILABLE'));
+});
+test('loudness gate rejects severe level and peak errors but warns on mild deviation',()=>{
+ const report=(integrated_lufs,true_peak_dbfs,loudness_range_lu=3)=>evaluateAudioLoudness({integrated_lufs,true_peak_dbfs,loudness_range_lu});
+ assert.ok(report(-35,-20).errors.includes('NARRATION_TOO_QUIET'));
+ assert.ok(report(-8,-1).errors.includes('NARRATION_TOO_LOUD'));
+ assert.ok(report(-16,.8).errors.includes('AUDIO_TRUE_PEAK_EXCEEDED'));
+ assert.deepEqual(report(-22,-.2,13).errors,[]);
+ assert.deepEqual(report(-22,-.2,13).warnings,['NARRATION_BELOW_TARGET','AUDIO_PEAK_NEAR_CLIPPING','HIGH_AUDIO_DYNAMIC_RANGE']);
 });

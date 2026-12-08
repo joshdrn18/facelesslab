@@ -402,9 +402,33 @@ async function callAiProvider(env, provider, prompt, systemPrompt = null, temper
   }
 }
 
-const SCRIPT_QUALITY_VERSION="script-qc-v1";
+const SCRIPT_QUALITY_VERSION="script-qc-v2";
 function normalizedWords(value){
   return String(value||"").normalize("NFKC").toLowerCase().replace(/[\u2018\u2019]/g,"'").match(/[\p{L}\p{N}]+(?:'[\p{L}\p{N}]+)*/gu)||[];
+}
+function inspectNarrationRhythm(narration,scenes){
+ const warnings=[],text=String(narration||"");
+ const sentences=text.split(/(?<=[.!?])\s+/).map(normalizedWords).filter(words=>words.length);
+ const maxSentenceWords=Math.max(0,...sentences.map(words=>words.length));
+ const longSentences=sentences.filter(words=>words.length>26).length;
+ let repeatedOpeningRuns=0,run=1;
+ for(let i=1;i<sentences.length;i++){
+  const same=sentences[i][0]===sentences[i-1][0];
+  run=same?run+1:1;
+  if(run===3)repeatedOpeningRuns++;
+ }
+ if(maxSentenceWords>32||longSentences>=2)warnings.push("LONG_SPOKEN_SENTENCES");
+ if(repeatedOpeningRuns)warnings.push("REPETITIVE_SENTENCE_OPENINGS");
+ if(/(?:\[|\()\s*(?:sighs?|gasps?|whispers?|shouts?|pause|long pause|music|sound effect|dramatic pause|sfx)\s*(?:\]|\))/i.test(text))warnings.push("UNSPOKEN_STAGE_DIRECTION");
+ const sceneRates=[];
+ for(const scene of Array.isArray(scenes)?scenes:[]){
+  const seconds=Number(scene?.duration_seconds),words=normalizedWords(scene?.voiceover).length;
+  if(!Number.isFinite(seconds)||seconds<=0||!words)continue;
+  const rate=words/seconds;
+  sceneRates.push({scene:Number(scene.scene),words_per_second:Math.round(rate*100)/100});
+  if(words>=8&&rate>3.25)warnings.push("SCENE_SPEECH_TOO_DENSE_"+Number(scene.scene));
+ }
+ return {warnings,metrics:{sentence_count:sentences.length,max_sentence_words:maxSentenceWords,long_sentences:longSentences,repeated_opening_runs:repeatedOpeningRuns,scene_speech_rates:sceneRates}};
 }
 function inspectScriptQuality(script,project={},continuation=null){
   const errors=[],warnings=[];
@@ -439,6 +463,8 @@ function inspectScriptQuality(script,project={},continuation=null){
   const wps=words.length/target;
   if(wps<1.65||wps>2.85)warnings.push("NARRATION_PACING_OUTSIDE_TARGET");
   if(/\b(imagine this|in this video|let us dive in)\b/i.test(String(script?.narration||"")))warnings.push("GENERIC_OPENING_OR_FILLER");
+  const rhythm=inspectNarrationRhythm(script?.narration,scenes);
+  warnings.push(...rhythm.warnings);
   if(continuation){
     const episode=Number(project.episode_number||2);
     const titleEpisode=String(script?.title||"").match(/^Part\s+(\d+)\b/i);
@@ -455,7 +481,7 @@ function inspectScriptQuality(script,project={},continuation=null){
     const ids=new Set(cast.map(c=>String(c?.id||"").trim().toLowerCase()).filter(Boolean));
     if(previousCast.some(c=>c?.id&&!ids.has(String(c.id).trim().toLowerCase())))warnings.push("ESTABLISHED_CAST_CHANGED");
   }
-  return {version:SCRIPT_QUALITY_VERSION,passed:errors.length===0,errors,warnings,metrics:{word_count:words.length,scene_count:scenes.length,scene_seconds:Math.round(duration*100)/100,words_per_second:Math.round(wps*100)/100}};
+  return {version:SCRIPT_QUALITY_VERSION,passed:errors.length===0,errors,warnings,metrics:{word_count:words.length,scene_count:scenes.length,scene_seconds:Math.round(duration*100)/100,words_per_second:Math.round(wps*100)/100,narration_rhythm:rhythm.metrics}};
 }
 
 const CHARACTER_DNA_VERSION="character-dna-v1";
@@ -945,6 +971,8 @@ async function generateScriptWithProviders(env, project, continuation = null) {
     "VOCABULARY: Use broad, precise, varied vocabulary suited to the topic. Mix short punchy lines with longer flowing sentences. Prefer concrete verbs, specific nouns, sensory detail, fresh comparisons and conversational phrasing. Vary sentence openings, transitions and sentence rhythm. Avoid thesaurus stuffing, cliches, filler, repeated adjectives, repeated rhetorical questions and robotic phrases such as Imagine this, In this video, Let us dive in. Every sentence must add a fact, image, emotion or forward movement.",
     "VOICE-OVER PERFORMANCE: Write for the ear, not the page. Use clear spoken English and natural contractions when they fit. Most sentences should be easy to say in one breath; favor roughly 8–18 words, while deliberately varying length for impact. Break up overloaded sentences instead of chaining several clauses. Use commas and periods for natural pauses; do not rely on repeated ellipses, exclamation marks, or rhetorical questions. Avoid starting consecutive sentences with the same word and do not overuse transitions such as But, And, Now, or Then. Avoid fragments that sound accidental, tongue-twisters, dense lists of names, and formal essay phrases. Read every line mentally as narration and rewrite anything stiff, vague, repetitive, or difficult to pronounce.",
     project.style === "anime" ? "ANIME NARRATION TONE: Make the English narration cinematic and emotionally grounded, with vivid but concise imagery, character motivation, tension, and meaningful emotional turns. Do not make every line melodramatic or shouty. Let quiet moments breathe and make dialogue-like narration feel believable." : "DOCUMENTARY NARRATION TONE: Sound curious, confident, conversational, and precise. Explain complex ideas in plain language without talking down to viewers. Let surprising facts create the drama; do not manufacture emotion or use sensational wording.",
+    "EMOTIONAL BEATS: For fiction, reveal emotion through concrete choices, consequences and reactions instead of repeatedly naming feelings. Build a contrast between quieter sentences and high-stakes moments; avoid breathless escalation throughout. Keep the opening concrete, the middle causal, and the ending earned. For nonfiction use only evidence-supported emotional context. Never insert performance directions into the words that will be synthesized.",
+    "SCENE SPEECH PACING: Allocate scene seconds in proportion to spoken words and dramatic breathing room. Most scenes should be around 1.8–2.7 words per second. Do not pack a long sentence into a short scene. A quiet moment can be slower, but do not pad it with repetitive narration.",
     "SILENT SCRIPT EDIT: Before returning JSON, check the narration for repeated sentence patterns, duplicated ideas, abrupt logic jumps, unnatural TTS phrasing, and sentences that are too long to speak comfortably. Improve them without changing facts, story events, target word count, or the required narration-to-scene order.",
     "RETENTION: Open with a concrete curiosity gap or striking detail in the first sentence. Establish why viewers should care immediately. Build a clear progression with escalating discoveries, meaningful stakes, pattern interrupts and satisfying payoffs. Do not reveal the full payoff in the opening. Avoid fake cliffhangers, empty hype and repetitive summaries. End with a memorable takeaway and a brief natural CTA.",
     "FACTUAL INTEGRITY: Never invent statistics, quotations, studies, dates, named sources or historical details. Phrase uncertainty cautiously. Do not present speculation as fact. Titles must be compelling but truthful, not deceptive clickbait.",
