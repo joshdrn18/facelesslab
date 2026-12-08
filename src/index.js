@@ -1,4 +1,5 @@
 import {CONTINUITY_QC_PROFILE,sceneContinuityManifest,continuityFingerprint,resolveSceneCast} from "./continuity-qc.js";
+import {normalizePronunciations,applyPronunciations} from "./pronunciation.js";
 
 const json = (data, status = 200, headers = {}) =>
   new Response(JSON.stringify(data), {
@@ -939,7 +940,7 @@ async function generateScriptWithProviders(env, project, continuation = null) {
     project.style === "anime"
       ? "You are a Japanese anime short-film director and storyboard artist. Create a coherent anime episode, not a slideshow. Design recurring characters and preserve their exact appearance across every scene."
       : "You are a professional short-form documentary director and storyboard artist. Create a coherent visual story, not a random image slideshow.",
-    `Return exactly one valid JSON object with this schema: {"title":"string","hook":"string","narration":"string","scenes":[{"scene":"number","duration_seconds":"number","voiceover":"string","visual_prompt":"string","on_screen_text":"string","transition":"string","character_ids":["stable-slug"],"location_id":"stable-location-slug","equipment_changes":[{"character_id":"stable-slug","field":"outfit|equipment|condition","value":"string","evidence":"exact narration quote"}]}],"closing":"string","cta":"string","estimated_duration_seconds":"number","series_summary":"string","character_bible":"string","world_bible":"string","world_locations":[{"id":"stable-location-slug","name":"string","architecture":"string","landmarks":"string","palette":"string","layout":"string"}],"characters":[{"id":"stable-slug","name":"string","role":"string","visual_identity":"string","signature_outfit":"string","signature_equipment":"string","distinctive_features":"string"}],"ending_state":"string","youtube_title_options":["string","string","string"],"youtube_description":"string","youtube_tags":["string"],"hashtags":["string"],"thumbnail_text":"string","pinned_comment":"string"}.`,
+    `Return exactly one valid JSON object with this schema: {"title":"string","hook":"string","narration":"string","scenes":[{"scene":"number","duration_seconds":"number","voiceover":"string","visual_prompt":"string","on_screen_text":"string","transition":"string","character_ids":["stable-slug"],"location_id":"stable-location-slug","equipment_changes":[{"character_id":"stable-slug","field":"outfit|equipment|condition","value":"string","evidence":"exact narration quote"}]}],"closing":"string","cta":"string","estimated_duration_seconds":"number","series_summary":"string","character_bible":"string","world_bible":"string","world_locations":[{"id":"stable-location-slug","name":"string","architecture":"string","landmarks":"string","palette":"string","layout":"string"}],"characters":[{"id":"stable-slug","name":"string","role":"string","visual_identity":"string","signature_outfit":"string","signature_equipment":"string","distinctive_features":"string"}],"ending_state":"string","pronunciation_dictionary":[{"term":"canonical proper name or coined term","spoken":"plain English phonetic spelling"}],"youtube_title_options":["string","string","string"],"youtube_description":"string","youtube_tags":["string"],"hashtags":["string"],"thumbnail_text":"string","pinned_comment":"string"}.`,
     "Narration must contain " + minWords + " to " + maxWords + " spoken words (aim for " + targetWords + "). Keep it natural and avoid padding.",
     "VOCABULARY: Use broad, precise, varied vocabulary suited to the topic. Mix short punchy lines with longer flowing sentences. Prefer concrete verbs, specific nouns, sensory detail, fresh comparisons and conversational phrasing. Vary sentence openings, transitions and sentence rhythm. Avoid thesaurus stuffing, cliches, filler, repeated adjectives, repeated rhetorical questions and robotic phrases such as Imagine this, In this video, Let us dive in. Every sentence must add a fact, image, emotion or forward movement.",
     "VOICE-OVER PERFORMANCE: Write for the ear, not the page. Use clear spoken English and natural contractions when they fit. Most sentences should be easy to say in one breath; favor roughly 8–18 words, while deliberately varying length for impact. Break up overloaded sentences instead of chaining several clauses. Use commas and periods for natural pauses; do not rely on repeated ellipses, exclamation marks, or rhetorical questions. Avoid starting consecutive sentences with the same word and do not overuse transitions such as But, And, Now, or Then. Avoid fragments that sound accidental, tongue-twisters, dense lists of names, and formal essay phrases. Read every line mentally as narration and rewrite anything stiff, vague, repetitive, or difficult to pronounce.",
@@ -956,6 +957,7 @@ async function generateScriptWithProviders(env, project, continuation = null) {
     "Never request collages, grids, split screens, contact sheets, storyboards, comic panels, screenshots, posters, infographics, UI, multiple frames, or images containing text. Each visual must be one clean full-frame scene. No text, captions, logos, borders, or watermarks in the image.",
     "Keep each on_screen_text under 8 words and each transition to a few words. Scene voiceovers must preserve the narration sequence exactly, covering every sentence once without omissions or duplication. Keep narration smooth for TTS: clean punctuation, pronounceable names, no stage directions, emoji, markdown or bracketed sound effects. Start with a strong 2-second hook and finish with a natural CTA. Return JSON only; no markdown or commentary.",
     "Topic: " + project.topic,
+    "PRONUNCIATION DICTIONARY: Include optional plain English phonetic spellings only for unusual fictional names or coined terms that genuinely need them. Use an empty array when none are needed. Never use phonetic spellings in narration, captions, or visual prompts; preserve the canonical name there. Avoid ordinary words, markup, and invented real-world name pronunciations.",
     "LANGUAGE REQUIREMENT: Write every audience-facing element in fluent natural English only: title, hook, narration, scene voiceovers, on-screen text, closing and CTA. Do not use Indonesian, Japanese, or mixed-language text. Anime mode changes the visual art direction only; the story and narration must remain in English.",
     "Language: English",
     "Target duration: " + targetSeconds + " seconds",
@@ -1107,7 +1109,7 @@ async function processVoiceQueueMessage(message, env) {
   const script=JSON.parse(scriptRow.output_json);
   // Normalize narration for Aura-2 while preserving its wording and sentence order.
   const rawNarration=String(script.narration||(script.scenes||[]).map(s=>s.voiceover||"").join(" "));
-  const narration=rawNarration
+  const normalizedNarration=rawNarration
     .replace(/\\r\\n?/g,"\\n")
     .replace(/[\\u2018\\u2019]/g,"'")
     .replace(/[\\u201C\\u201D]/g,'"')
@@ -1119,14 +1121,16 @@ async function processVoiceQueueMessage(message, env) {
     .replace(/([,;:])(?=\\S)/g,"$1 ")
     .replace(/([.!?])(?=[A-Z])/g,"$1 ")
     .trim();
-  if(!narration||narration.length>2000)throw new Error("Narration is empty or exceeds Aura-2's 2,000 character per request limit.");
+  const pronunciation=applyPronunciations(normalizedNarration,input.pronunciation_dictionary);
+  const narration=pronunciation.text;
+  if(!narration||narration.length>2000)throw new Error("Narration is empty or exceeds the 2,000 character per request limit after pronunciation processing.");
   await env.DB.prepare("UPDATE generations SET status='processing',updated_at=unixepoch() WHERE id=? AND user_id=?").bind(generationId,userId).run();
   const model="@cf/deepgram/aura-1";
   const provider="cloudflare-workers-ai";
   const voice="luna";
   const mimeType="audio/mpeg";
   const objectKey="users/"+userId+"/projects/"+projectId+"/voice/"+generationId+".mp3";
-  const outputFor=bytes=>({object_key:objectKey,mime_type:mimeType,bytes,provider,model,language:"en",voice,characters:narration.length,source_characters:rawNarration.length,preprocessing:"punctuation-and-whitespace-normalized"});
+  const outputFor=bytes=>({object_key:objectKey,mime_type:mimeType,bytes,provider,model,language:"en",voice,characters:narration.length,source_characters:rawNarration.length,preprocessing:"punctuation-whitespace-and-pronunciation-v1",pronunciation_replacements:pronunciation.replacements,pronunciation_dictionary:normalizePronunciations(input.pronunciation_dictionary)});
   // R2 is the durable checkpoint. If a prior attempt stored audio but crashed
   // before updating D1, recover that exact generation without new AI usage.
   const checkpoint=await env.MEDIA.head(objectKey);
@@ -2522,11 +2526,13 @@ async function handle(request, env) {
       if(!scriptRow)return json({ok:false,error:"Generate a script before creating the voice-over."},409);
       const script=JSON.parse(scriptRow.output_json),narration=String(script.narration||(script.scenes||[]).map(s=>s.voiceover||"").join(" ")).trim();
       if(!narration)return json({ok:false,error:"The saved script has no narration text."},422);
-      if(narration.length>2000)return json({ok:false,error:"Narration is too long for one Aura-2 request (maximum 2,000 characters). Shorten the script and try again."},413);
+      const pronunciationDictionary=normalizePronunciations(script.pronunciation_dictionary);
+      const spokenNarration=applyPronunciations(narration,pronunciationDictionary).text;
+      if(narration.length>2000||spokenNarration.length>2000)return json({ok:false,error:"Narration is too long for one voice request (maximum 2,000 characters after pronunciation processing). Shorten the script and try again."},413);
       const pending=await env.DB.prepare("SELECT id,status FROM generations WHERE project_id=? AND user_id=? AND stage='voice' AND json_extract(input_json,'$.script_generation_id')=? AND status IN ('queued','processing') ORDER BY created_at DESC LIMIT 1").bind(projectId,user.id,scriptRow.id).first();
       if(pending)return json({ok:true,queued:true,generation_id:pending.id,status:pending.status},202);
       const generationId=crypto.randomUUID(),model="@cf/deepgram/aura-1",provider="cloudflare-workers-ai";
-      const input={provider,model,language:"en",script_generation_id:scriptRow.id,characters:narration.length,voice:"luna",billing_note:"Cloudflare Workers AI Aura-1: 1,363.64 Neurons per 1,000 input characters; included Workers AI daily free allocation applies."};
+      const input={provider,model,language:"en",script_generation_id:scriptRow.id,characters:spokenNarration.length,pronunciation_dictionary:pronunciationDictionary,voice:"luna",billing_note:"Cloudflare Workers AI Aura-1: 1,363.64 Neurons per 1,000 input characters; included Workers AI daily free allocation applies."};
       await env.DB.prepare("INSERT INTO generations (id,project_id,user_id,stage,status,input_json) VALUES (?,?,?,'voice','queued',?)").bind(generationId,projectId,user.id,JSON.stringify(input)).run();
       try{await env.JOBS.send({type:"generate_voice",generation_id:generationId,project_id:projectId,user_id:user.id});}
       catch(error){await env.DB.prepare("UPDATE generations SET status='failed',error_message=?,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(String(error.message||error).slice(0,500),generationId,user.id).run();throw error;}
