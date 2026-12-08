@@ -7,7 +7,9 @@ import { validatedCueWords,speechAlignedWeights } from './speech-timeline.mjs';
 
 import {parallaxGraph,validateForeground} from './scene-parallax.mjs';
 
-export const RENDER_PROFILE = 'native-cinematic-v10';
+import {planSceneGrades,gradingFilter} from './scene-grading.mjs';
+
+export const RENDER_PROFILE = 'native-cinematic-v11';
 // Resolve a bounded camera vocabulary from the storyboard, never raw filter text.
 export function sceneDirection(scene,index){
  const hint=String(scene?.camera_direction||'').toLowerCase().trim();
@@ -129,6 +131,7 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
   const foregrounds=scenes.map(s=>s.foregroundPath?resolve(s.foregroundPath):null);
   if(output===voice||images.includes(output)||foregrounds.includes(output))throw Error('Output must not overwrite input assets');
   const depthReport=[];
+  const grades=planSceneGrades(scenes,style);
   const similarity=inspectSceneSimilarity(images);
   const voiceMeta=probe(voice);
   const seconds=Number(voiceMeta.format?.duration);
@@ -144,7 +147,7 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
       const segment='scene-'+String(i).padStart(3,'0')+'.mp4';
       const direction=sceneDirection(scenes[i],i);
       const sceneMode=sceneMotion(scenes[i],frames[i],fps,motion);
-      let filter=sceneGrade(style);
+      let filter=gradingFilter(grades[i]);
       const fade=transitionFrames(frames[i],fps);
       // Short dips only when explicitly requested; cuts remain the default.
       // Both halves fit inside allocated frames, preserving the audio timeline.
@@ -178,6 +181,6 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
     const rendered=probe(output),v=rendered.streams?.find(s=>s.codec_type==='video'),a=rendered.streams?.find(s=>s.codec_type==='audio');
     if(!v||!a||v.width!==width||v.height!==height||v.codec_name!=='h264'||Math.abs(Number(rendered.format.duration)-seconds)>.15)throw Error('Native render validation failed');
     ffmpeg(['-xerror','-i',output,'-f','null','-'],work);
-    return {profile:RENDER_PROFILE,width,height,fps,depth:{layered_scenes:depthReport.length,flat_scenes:scenes.length-depthReport.length,details:depthReport},similarity,scene_timing:aligned?'verified-word-timestamps':'weighted-estimate',audio_mastering:{target_lufs:-16,true_peak_target_db:-1.5},frames:frames.reduce((a,b)=>a+b,0),duration:Number(rendered.format.duration),bytes:(await stat(output)).size};
+    return {profile:RENDER_PROFILE,width,height,fps,grading:{profile:'coherent-color-v1',moods:grades.map(g=>g.mood)},depth:{layered_scenes:depthReport.length,flat_scenes:scenes.length-depthReport.length,details:depthReport},similarity,scene_timing:aligned?'verified-word-timestamps':'weighted-estimate',audio_mastering:{target_lufs:-16,true_peak_target_db:-1.5},frames:frames.reduce((a,b)=>a+b,0),duration:Number(rendered.format.duration),bytes:(await stat(output)).size};
   }finally{await rm(work,{recursive:true,force:true});}
 }
