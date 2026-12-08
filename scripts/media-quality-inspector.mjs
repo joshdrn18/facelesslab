@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 
 import {inspectCadence,inspectVisualSamples} from './visual-temporal-qc.mjs';
 
-export const QUALITY_PROFILE='media-qc-v4';
+export const QUALITY_PROFILE='media-qc-v5';
 export function parseAudioLoudness(log){
  const summaries=[...String(log).matchAll(/Integrated loudness:\s*I:\s*(-?(?:\d+(?:\.\d+)?|inf))\s*LUFS[\s\S]*?Loudness range:\s*LRA:\s*(-?(?:\d+(?:\.\d+)?|inf))\s*LU[\s\S]*?True peak:\s*Peak:\s*(-?(?:\d+(?:\.\d+)?|inf))\s*dBFS/gi)];
  const last=summaries.at(-1);
@@ -46,6 +46,17 @@ export function inspectScanLog(log,duration){
  for(const kind of Object.keys(buckets))if(open[kind]!==null)buckets[kind].push([open[kind],duration]);
  return Object.fromEntries(Object.entries(buckets).map(([kind,ranges])=>[kind,normalizeIntervals(ranges,duration)]));
 }
+export function scoreMediaQuality({errors=[],warnings=[],scan,temporal,audioLoudness}){
+ // Diagnostics only: never override the mandatory pass/fail gate.
+ const clamp=n=>Math.round(Math.max(0,Math.min(100,n)));
+ const available={picture:!!scan&&Number.isFinite(scan.black?.ratio)&&Number.isFinite(scan.freeze?.ratio),motion:temporal?.cadence?.passed!==undefined&&Number.isFinite(temporal?.visual?.motion_reversals)&&Number.isFinite(temporal?.visual?.frames)&&temporal.visual.frames>0,audio:Number.isFinite(audioLoudness?.integrated_lufs)&&Number.isFinite(audioLoudness?.true_peak_dbfs)&&Number.isFinite(scan?.silence?.ratio)};
+ const picture=available.picture?clamp(100-160*scan.black.ratio-18*scan.freeze.ratio-(warnings.includes('SUSTAINED_LOW_EXPOSURE')?10:0)-(warnings.includes('SUSTAINED_HIGH_EXPOSURE')?10:0)):null;
+ const motion=available.motion?clamp((temporal.cadence.passed?100:35)-Math.min(65,temporal.visual.motion_reversals/temporal.visual.frames*300)):null;
+ const audio=available.audio?clamp(100-Math.abs(audioLoudness.integrated_lufs+16)*3-Math.max(0,audioLoudness.true_peak_dbfs+1.5)*12-scan.silence.ratio*80):null;
+ const complete=Object.values(available).every(Boolean);
+ const score=complete?clamp(picture*.35+motion*.30+audio*.35):null;
+ return {profile:'technical-score-v1',complete,score,components:{picture,motion,audio},grade:errors.length?'rejected':!complete?'unrated':score>=90?'excellent':score>=75?'good':score>=60?'review':'poor',gate_passed:errors.length===0};
+}
 export function evaluateMediaQuality({duration,video,audio,format,scan,expected,temporal=null,audioLoudness=undefined}){
  const errors=[],warnings=[];
  if(!video||!audio)errors.push('MISSING_VIDEO_OR_AUDIO');
@@ -79,7 +90,7 @@ export function evaluateMediaQuality({duration,video,audio,format,scan,expected,
    if(visual.longest_reversal_run>=6&&visual.motion_reversals>=8)errors.push('EXCESSIVE_MOTION_REVERSALS');
   }
  }
- return {profile:QUALITY_PROFILE,passed:errors.length===0,errors,warnings,metrics:{duration,fps,size,...scan,...(temporal?{temporal}:{}),...(audioLoudness!==undefined?{audio_loudness:audioLoudness}:{})}};
+ return {profile:QUALITY_PROFILE,passed:errors.length===0,errors,warnings,quality_score:scoreMediaQuality({errors,warnings,scan,temporal,audioLoudness}),metrics:{duration,fps,size,...scan,...(temporal?{temporal}:{}),...(audioLoudness!==undefined?{audio_loudness:audioLoudness}:{})}};
 }
 export function inspectMedia(path,{width=720,height=1280,fps=30}={}){
  const data=JSON.parse(execFileSync('ffprobe',['-v','error','-show_streams','-show_format','-of','json',path],{encoding:'utf8',timeout:30000,maxBuffer:1024*1024}));

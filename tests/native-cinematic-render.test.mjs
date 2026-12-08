@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { planSoundDesign,synthesizeSoundWav } from '../scripts/sound-design.mjs';
-import { allocateSceneFrames,cameraFilter,buildCaptionAss,renderCinematic,sceneDirection,transitionFrames,AUDIO_MASTER_FILTER,sceneMotion,sceneGrade } from '../scripts/native-cinematic-render.mjs';
+import { allocateSceneFrames,cameraFilter,buildCaptionAss,renderCinematic,sceneDirection,transitionFrames,AUDIO_MASTER_FILTER,sceneMotion,sceneGrade,planEditorialPacing } from '../scripts/native-cinematic-render.mjs';
 
 test('scene frames cover exact total without gaps or rounding drift',()=>{
   for(const fps of [24,30]){
@@ -63,6 +63,8 @@ test('native FFmpeg produces a decodable portrait MP4 with audio and captions', 
     assert.equal(result.sound_design.ducking,'speech-sidechain');
     assert.equal(result.sound_design.events.length,1);
     assert.equal(result.frames,48);
+    assert.equal(result.editorial.scenes.reduce((n,s)=>n+s.frames,0),48);
+    assert.equal(result.editorial.scenes[0].shot,'hold');
     assert.equal(result.width,480);
     assert.equal(result.height,854);
     assert.ok((await stat(out)).size>1000);
@@ -114,4 +116,16 @@ test('procedural sound effects are deterministic, bounded and silent outside pla
  assert.equal(view.getInt16(44,true),0);
  assert.equal(view.getInt16(44+48000*3*2,true),0);
  assert.deepEqual(planSoundDesign([{visual_prompt:'Quiet hall'}],[60],30).events,[]);
+});
+
+test('editorial planner preserves speech timing and explicit camera choices',()=>{
+ const scenes=[{visual_prompt:'A mysterious door'},{visual_prompt:'Quiet grief'},{visual_prompt:'A battle',camera_direction:'hold'},{visual_prompt:'The city sleeps'}];
+ const frames=[90,60,120,90];
+ const plan=planEditorialPacing(scenes,frames,30,'cinematic');
+ assert.deepEqual(plan.map(s=>s.frames),frames);
+ assert.deepEqual(plan.map(s=>s.start_frame),[0,90,150,270]);
+ assert.deepEqual(plan.map(s=>s.role),['hook','breather','action','closing']);
+ assert.deepEqual(plan.map(s=>s.shot),['push','hold','hold','pull']);
+ assert.ok(planEditorialPacing(scenes,frames,30,'off').every(s=>s.shot==='hold'&&s.motion==='off'));
+ assert.throws(()=>planEditorialPacing(scenes,[90],30,'cinematic'));
 });

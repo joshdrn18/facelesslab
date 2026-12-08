@@ -16,7 +16,7 @@ import {planTransitions,transitionGraph} from './scene-transitions.mjs';
 import {planComposition,compositionFilter} from './scene-composition.mjs';
 import {planSoundDesign,synthesizeSoundWav} from './sound-design.mjs';
 
-export const RENDER_PROFILE = 'native-cinematic-v15';
+export const RENDER_PROFILE = 'native-cinematic-v16';
 // Resolve a bounded camera vocabulary from the storyboard, never raw filter text.
 export function sceneDirection(scene,index){
  const hint=String(scene?.camera_direction||'').toLowerCase().trim();
@@ -47,6 +47,30 @@ export function sceneMotion(scene,frames,fps,mode){
  if(seconds<2.5||/\b(quiet|intimate|stillness|contemplative)\b/.test(text))return 'gentle';
  if(seconds>=4&&/\b(chase|sprint|explosion|running|pursuit)\b/.test(text))return 'dynamic';
  return mode;
+}
+export function planEditorialPacing(scenes,frames,fps,motion){
+ if(!Array.isArray(scenes)||!Array.isArray(frames)||scenes.length!==frames.length||!scenes.length||![24,30].includes(fps)||frames.some(n=>!Number.isInteger(n)||n<1)||!['off','gentle','cinematic','dynamic'].includes(motion))throw Error('Invalid editorial timeline');
+ let cursor=0,previousShot=null;
+ return scenes.map((scene,i)=>{
+  const original=sceneDirection(scene,i),seconds=frames[i]/fps;
+  const explicit=['push','track-left','pull','track-right','hold'].includes(String(scene?.camera_direction||'').trim().toLowerCase());
+  const text=String(scene?.visual_prompt||'').toLowerCase();
+  const quiet=/\b(quiet|intimate|stillness|contemplative|grief|mourning|meditation)\b/.test(text);
+  const action=/\b(chase|sprint|explosion|running|pursuit|battle|escape)\b/.test(text);
+  const role=i===0?'hook':i===scenes.length-1?'closing':quiet?'breather':action?'action':'development';
+  let shot=original.shot,mode=sceneMotion(scene,frames[i],fps,motion);
+  const constrained=/\b(static camera|locked.off|still camera|hold shot|wide shot|establishing shot|panorama|aerial|bird.s.eye|close.up|macro|extreme close)\b/.test(text);
+  let reason='storyboard';
+  if(motion==='off'){shot='hold';mode='off';reason='motion-disabled';}
+  else if(!explicit&&!constrained){
+   if(quiet){shot='hold';mode='gentle';reason='quiet-beat';}
+   else if(i===0&&seconds>=2.5&&!action){shot='push';reason='opening-focus';}
+   else if(i===scenes.length-1&&seconds>=3&&!action){shot='pull';reason='closing-release';}
+   else if(shot===previousShot&&seconds>=2.5){shot=shot==='push'?'pull':'push';reason='shot-variety';}
+  }
+  const row={scene:i+1,role,start_frame:cursor,frames:frames[i],shot,motion:mode,reason};
+  cursor+=frames[i];previousShot=shot;return row;
+ });
 }
 export const AUDIO_MASTER_FILTER='loudnorm=I=-16:TP=-1.5:LRA=7,aresample=48000';
 export function allocateSceneFrames(weights, seconds, fps=30) {
@@ -177,6 +201,7 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
   if(!voiceMeta.streams?.some(s=>s.codec_type==='audio'))throw Error('Voice asset has no audio stream');
   const aligned=speechAlignedWeights(scenes,cues,seconds);
   const frames=allocateSceneFrames(aligned||scenes.map(s=>Number(s.weight)),seconds,fps);
+  const editorial=planEditorialPacing(scenes,frames,fps,motion);
   const transitions=planTransitions(scenes,frames,fps);
   const soundPlan=soundDesign===true?planSoundDesign(scenes,frames,fps):{profile:'procedural-sfx-v1',events:[]};
   const work=await mkdtemp(join(tmpdir(),'faceless-native-'));
@@ -187,8 +212,8 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
       const image=images[i];
       if((await stat(image)).size<=0)throw Error('Empty scene image '+(i+1));
       const segment='scene-'+String(i).padStart(3,'0')+'.mp4';
-      const direction=sceneDirection(scenes[i],i);
-      const sceneMode=sceneMotion(scenes[i],frames[i],fps,motion);
+      const direction=editorial[i];
+      const sceneMode=direction.motion;
       const source=probe(image).streams?.find(s=>s.codec_type==='video');
       const composition=planComposition(scenes[i],{sourceWidth:source?.width,sourceHeight:source?.height,width,height});
       compositionReport.push({scene:i+1,...composition,applied:!foregrounds[i]});
@@ -247,6 +272,6 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
     const rendered=probe(output),v=rendered.streams?.find(s=>s.codec_type==='video'),a=rendered.streams?.find(s=>s.codec_type==='audio');
     if(!v||!a||v.width!==width||v.height!==height||v.codec_name!=='h264'||Math.abs(Number(rendered.format.duration)-seconds)>.15)throw Error('Native render validation failed');
     ffmpeg(['-xerror','-i',output,'-f','null','-'],work);
-    return {profile:RENDER_PROFILE,width,height,fps,performance:{elapsed_ms:Math.round(performance.now()-started),scene_timings:timings,render_speed:Number((seconds*1000/Math.max(1,performance.now()-started)).toFixed(3))},grading:{profile:'coherent-color-v1',moods:grades.map(g=>g.mood)},atmosphere:{profile:'restrained-atmosphere-v1',scenes:atmosphereReport},transitions:{profile:'frame-preserving-v1',boundaries:transitions},composition:{profile:'safe-framing-v1',scenes:compositionReport},depth:{layered_scenes:depthReport.length,flat_scenes:scenes.length-depthReport.length,details:depthReport},similarity,scene_timing:aligned?'verified-word-timestamps':'weighted-estimate',audio_mastering:{target_lufs:-16,true_peak_target_db:-1.5},sound_design:{profile:soundPlan.profile,enabled:soundDesign===true,mixed,ducking:mixed?'speech-sidechain':null,events:soundPlan.events},frames:frames.reduce((a,b)=>a+b,0),duration:Number(rendered.format.duration),bytes:(await stat(output)).size};
+    return {profile:RENDER_PROFILE,width,height,fps,performance:{elapsed_ms:Math.round(performance.now()-started),scene_timings:timings,render_speed:Number((seconds*1000/Math.max(1,performance.now()-started)).toFixed(3))},grading:{profile:'coherent-color-v1',moods:grades.map(g=>g.mood)},atmosphere:{profile:'restrained-atmosphere-v1',scenes:atmosphereReport},transitions:{profile:'frame-preserving-v1',boundaries:transitions},composition:{profile:'safe-framing-v1',scenes:compositionReport},depth:{layered_scenes:depthReport.length,flat_scenes:scenes.length-depthReport.length,details:depthReport},similarity,editorial:{profile:'editorial-pacing-v1',scenes:editorial},scene_timing:aligned?'verified-word-timestamps':'weighted-estimate',audio_mastering:{target_lufs:-16,true_peak_target_db:-1.5},sound_design:{profile:soundPlan.profile,enabled:soundDesign===true,mixed,ducking:mixed?'speech-sidechain':null,events:soundPlan.events},frames:frames.reduce((a,b)=>a+b,0),duration:Number(rendered.format.duration),bytes:(await stat(output)).size};
   }finally{await rm(work,{recursive:true,force:true});}
 }

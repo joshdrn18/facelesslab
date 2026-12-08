@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp,rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { inspectScanLog,evaluateMediaQuality,inspectMedia,parseAudioLoudness,evaluateAudioLoudness } from '../scripts/media-quality-inspector.mjs';
+import { inspectScanLog,evaluateMediaQuality,inspectMedia,parseAudioLoudness,evaluateAudioLoudness,scoreMediaQuality } from '../scripts/media-quality-inspector.mjs';
 
 const expected={width:480,height:854,fps:24};
 const video={width:480,height:854,codec_name:'h264',pix_fmt:'yuv420p',avg_frame_rate:'24/1',duration:'10'};
@@ -47,6 +47,8 @@ test('real FFmpeg detects black frames and missing narration', {timeout:120000},
   const tone='sine=frequency=440:sample_rate=48000',silent='anullsrc=r=48000:cl=mono';
   const good=inspectMedia(create('good',moving,tone),expected);
   assert.equal(good.passed,true,JSON.stringify(good));
+  assert.equal(good.quality_score.complete,true);
+  assert.ok(Number.isFinite(good.quality_score.score));
   assert.equal(good.metrics.temporal.scan_passes,1);
   assert.equal(good.metrics.temporal.cadence.frames,96);
   assert.equal(good.metrics.temporal.visual.frames,96);
@@ -55,6 +57,7 @@ test('real FFmpeg detects black frames and missing narration', {timeout:120000},
   assert.ok(Number.isFinite(good.metrics.audio_loudness.true_peak_dbfs));
   const dark=inspectMedia(create('black',black,tone),expected);
   assert.ok(dark.errors.includes('EXCESSIVE_BLACK_FRAMES'),JSON.stringify(dark));
+  assert.equal(dark.quality_score.grade,'rejected');
   const faint=inspectMedia(create('faint',moving,tone+',volume=0.1'),expected);
   assert.ok(faint.errors.includes('NARRATION_TOO_QUIET'),JSON.stringify(faint));
   const quiet=inspectMedia(create('silent',moving,silent),expected);
@@ -76,4 +79,13 @@ test('loudness gate rejects severe level and peak errors but warns on mild devia
  assert.ok(report(-16,.8).errors.includes('AUDIO_TRUE_PEAK_EXCEEDED'));
  assert.deepEqual(report(-22,-.2,13).errors,[]);
  assert.deepEqual(report(-22,-.2,13).warnings,['NARRATION_BELOW_TARGET','AUDIO_PEAK_NEAR_CLIPPING','HIGH_AUDIO_DYNAMIC_RANGE']);
+});
+
+test('quality score is diagnostic only and refuses to invent missing measurements',()=>{
+ const good={errors:[],warnings:[],scan:{black:{ratio:0},freeze:{ratio:0},silence:{ratio:0}},temporal:{cadence:{passed:true},visual:{motion_reversals:0,frames:100}},audioLoudness:{integrated_lufs:-16,true_peak_dbfs:-1.5}};
+ assert.equal(scoreMediaQuality(good).score,100);
+ assert.equal(scoreMediaQuality({...good,errors:['HARD_GATE']}).grade,'rejected');
+ assert.equal(scoreMediaQuality({...good,audioLoudness:null}).score,null);
+ assert.ok(scoreMediaQuality({...good,scan:{...good.scan,black:{ratio:.2}}}).score<100);
+ assert.ok(scoreMediaQuality({...good,temporal:{...good.temporal,visual:{motion_reversals:20,frames:100}}}).score<100);
 });
