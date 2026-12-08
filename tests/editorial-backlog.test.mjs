@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
-import { topicKey,topicSimilarity,inspectTopic,draftHooks,calendarInput } from '../src/index.js';
+import { topicKey,topicSimilarity,inspectTopic,draftHooks,calendarInput,titleAndSeriesPlan,previewEditorialCalendar } from '../src/index.js';
 test('normalizes punctuation and detects recent exact duplicates',()=>{
  assert.equal(topicKey('  Awakening: Part 21! '),'awakening part 21');
  assert.equal(inspectTopic('Awakening: Part 21!', [{topic:'awakening part 21'}]).exact_duplicate,true);
@@ -38,4 +38,33 @@ test('SQLite enforces duplicate topic and planned slot isolation per owner',()=>
   assert.equal(Number(plan.run('3','b').changes),1);
   assert.equal(Number(plan.run('1','b').changes),0);
  }finally{db.close();}
+});
+
+test('title review preserves supplied facts and episode number, flags duplicate or gap',()=>{
+ const history=[{topic:'Awakening Part 20'},{topic:'Awakening Part 21'},{topic:'Unrelated Part 99'}];
+ const x=titleAndSeriesPlan('Awakening Part 22',history);
+ assert.equal(x.series.latest_observed_episode,21);
+ assert.equal(x.series.status,'candidate_continuation');
+ assert.equal(x.series.requires_approved_predecessor,true);
+ assert.deepEqual(x.title.candidates,['Awakening Part 22']);
+ assert.equal(titleAndSeriesPlan('Awakening Part 24',history).series.status,'gap_review');
+ assert.equal(titleAndSeriesPlan('Awakening Part 21',history).series.status,'already_observed');
+ assert.equal(titleAndSeriesPlan('Unknown Part 5',history).series.status,'unverified');
+ assert.ok(titleAndSeriesPlan('Guaranteed viral story!!!',[]).title.warnings.includes('UNSUPPORTED_PROMISE_OR_GENERIC_CLICKBAIT'));
+ assert.equal(titleAndSeriesPlan('x'.repeat(101),[]).title.candidates.length,0);
+});
+test('editorial calendar preserves occupied WIB slots and does not schedule unreviewed series',()=>{
+ const now=new Date('2026-12-08T06:00:00Z');
+ const rows=[{id:'p',topic:'Existing',status:'planned',planned_date:'2026-12-08',planned_slot:20},{id:'d',topic:'Ancient concrete',status:'draft',updated_at:1},{id:'s',topic:'Awakening Part 22',status:'draft',updated_at:0},{id:'dup',topic:'Ancient concrete!',status:'draft',updated_at:2}];
+ const snapshot=JSON.stringify(rows);
+ const x=previewEditorialCalendar(rows,now,3);
+ assert.equal(x.review_only,true);
+ assert.equal(x.slots.length,5);
+ assert.equal(x.slots[0].status,'planned');
+ assert.equal(x.slots[0].item.id,'p');
+ assert.equal(x.slots[1].item.id,'d');
+ assert.equal(x.slots.filter(s=>s.status==='proposed').length,1);
+ assert.deepEqual(x.series_review_required,[{id:'s',topic:'Awakening Part 22'}]);
+ assert.equal(JSON.stringify(rows),snapshot);
+ assert.throws(()=>previewEditorialCalendar([],now,99));
 });
