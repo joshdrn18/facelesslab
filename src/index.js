@@ -458,7 +458,7 @@ const CHARACTER_DNA_VERSION="character-dna-v1";
 function normalizeCharacterDNA(c,i=0){
  const clean=(v,n)=>typeof v==="string"?v.replace(/\s+/g," ").trim().slice(0,n):"";
  const name=clean(c?.name,80),id=clean(c?.id||name,160).toLowerCase().replace(/[^a-z0-9-]+/g,"-").replace(/^-|-$/g,"").slice(0,80)||("character-"+(i+1));
- const next={id,name,role:clean(c?.role,180),visual_identity:clean(c?.visual_identity,600),signature_outfit:clean(c?.signature_outfit,350),distinctive_features:clean(c?.distinctive_features,350)};
+ const next={id,name,role:clean(c?.role,180),visual_identity:clean(c?.visual_identity,600),signature_outfit:clean(c?.signature_outfit,350),distinctive_features:clean(c?.distinctive_features,350),signature_equipment:clean(c?.signature_equipment,350)};
  // Only trusted saved records may supply reference keys. New provider output cannot.
  return next;
 }
@@ -487,6 +487,41 @@ function characterContinuitySnapshot(c,i=0){
  for(const k of ["character_reference_object_key","character_reference_generated_at","character_reference_sha256","character_reference_mime_type"])if(typeof c?.[k]==="string")next[k]=c[k].slice(0,1024);
  return next;
 }
+// Immutable identity stays separate from the evolving, episode-local wardrobe.
+const EQUIPMENT_CONTINUITY_VERSION="equipment-continuity-v1";
+function normalizeEquipmentState(value,character){
+ const clean=(v,n)=>typeof v==="string"?v.replace(/\s+/g," ").trim().slice(0,n):"";
+ const state=value&&typeof value==="object"&&!Array.isArray(value)?value:{};
+ return {outfit:clean(state.outfit,180)||clean(character?.signature_outfit,180),equipment:clean(state.equipment,180)||clean(character?.signature_equipment,180),condition:clean(state.condition,90)||"normal"};
+}
+function planEquipmentContinuity(characters,scenes,continuation){
+ const cast=new Map(characters.map(c=>[c.id,c]));
+ const inherited=continuation?.equipment_state&&typeof continuation.equipment_state==="object"?continuation.equipment_state:{};
+ const state=new Map(characters.map(c=>[c.id,normalizeEquipmentState(Object.hasOwn(inherited,c.id)?inherited[c.id]:null,c)]));
+ const changes=[],warnings=[];
+ const planned=(Array.isArray(scenes)?scenes:[]).map(scene=>{
+  const visible=Array.isArray(scene.character_ids)?new Set(scene.character_ids):null;
+  const narration=String(scene.voiceover||"").toLowerCase().replace(/\s+/g," ");
+  const applied=[];
+  for(const change of (Array.isArray(scene.equipment_changes)?scene.equipment_changes:[]).slice(0,8)){
+   const id=change?.character_id,field=change?.field;
+   const value=typeof change?.value==="string"?change.value.trim().replace(/\s+/g," ").slice(0,field==="condition"?90:180):"";
+   const evidence=typeof change?.evidence==="string"?change.evidence.trim().replace(/\s+/g," "):"";
+   const action=field==="outfit"?/\b(chang(?:e|es|ed|ing)|wear(?:s|ing)?|wore|donned|dons|dress(?:ed|es)?|remov(?:e|es|ed)|puts? on|takes? off|disguis(?:e|ed|es))\b/i:field==="equipment"?/\b(equip(?:s|ped)?|draw(?:s|n)?|drew|receiv(?:e|es|ed)|pick(?:s|ed)? up|drop(?:s|ped)?|los(?:e|es|t)|retriev(?:e|es|ed)|discard(?:s|ed)?|wield(?:s|ed)?|break(?:s|ing)?|broke|sheathe(?:s|d)?|hand(?:s|ed)?|grasp(?:s|ed)?|takes?|took|acquir(?:e|es|ed))\b/i:/\b(damag(?:e|ed|es)|torn|tear(?:s)?|bloodied|stained|burn(?:s|ed|t)|repair(?:s|ed)?|clean(?:s|ed)?|broken|crack(?:s|ed)?|shatter(?:s|ed)?|soaked|drenched)\b/i;
+   if(!cast.has(id)||!["outfit","equipment","condition"].includes(field)||!value||!evidence||evidence.length<8||evidence.length>240||!narration.includes(evidence.toLowerCase())||!action.test(evidence)||(visible&&!visible.has(id))){
+    warnings.push({code:"UNSUPPORTED_EQUIPMENT_CHANGE",scene:Number(scene.scene)||null,character_id:typeof id==="string"?id.slice(0,80):null});continue;
+   }
+   const previous=state.get(id);
+   if(previous[field]===value)continue;
+   const event={character_id:id,field,from:previous[field],to:value,scene:Number(scene.scene)||null,evidence};
+   state.set(id,{...previous,[field]:value});changes.push(event);applied.push(event);
+  }
+  const {equipment_changes,character_equipment,...rest}=scene;
+  return {...rest,equipment_changes:applied,character_equipment:Object.fromEntries([...state].filter(([id])=>!visible||visible.has(id)))};
+ });
+ return {scenes:planned,ending_state:Object.fromEntries(state),report:{version:EQUIPMENT_CONTINUITY_VERSION,changes,warnings}};
+}
+
 function lockCharacterDNA(script,continuation){
  const prior=(Array.isArray(continuation?.previous_characters)?continuation.previous_characters:[]).slice(0,8).map(characterContinuitySnapshot).filter(c=>c.name&&c.visual_identity);
  const locked=new Map(),names=new Set(),warnings=[];
@@ -497,7 +532,7 @@ function lockCharacterDNA(script,continuation){
   const previous=locked.get(c.id)||[...locked.values()].find(p=>p.name.toLowerCase()===c.name.toLowerCase());
   if(previous){
    seen.add(previous.id);aliases.set(c.id,previous.id);
-   if(["id","name","visual_identity","signature_outfit","distinctive_features"].some(k=>c[k]!==previous[k]))warnings.push({code:"ESTABLISHED_DNA_RESTORED",id:previous.id});
+   if(["id","name","visual_identity","signature_outfit","distinctive_features","signature_equipment"].some(k=>c[k]!==previous[k]))warnings.push({code:"ESTABLISHED_DNA_RESTORED",id:previous.id});
    continue;
   }
   if(locked.size>=8){warnings.push({code:"CAST_CAP_REACHED",id:c.id});continue;}
@@ -508,9 +543,10 @@ function lockCharacterDNA(script,continuation){
   if(!Array.isArray(scene?.character_ids))return scene;
   const ids=[...new Set(scene.character_ids.filter(v=>typeof v==='string').map(id=>aliases.get(id)||id).filter(id=>locked.has(id)))].slice(0,5);
   if(scene.character_ids.length&&!ids.length){warnings.push({code:'UNKNOWN_SCENE_CAST',scene:Number(scene.scene)||null});const {character_ids,...rest}=scene;return rest;}
-  return {...scene,character_ids:ids};
+  return {...scene,character_ids:ids,equipment_changes:Array.isArray(scene.equipment_changes)?scene.equipment_changes.map(c=>({...c,character_id:aliases.get(c?.character_id)||c?.character_id})):[]};
  });
- return {characters:[...locked.values()],scenes,report:{version:CHARACTER_DNA_VERSION,locked_count:prior.length,cast_count:locked.size,warnings}};
+ const equipment=planEquipmentContinuity([...locked.values()],scenes,continuation);
+ return {characters:[...locked.values()],scenes:equipment.scenes,equipment,report:{version:CHARACTER_DNA_VERSION,locked_count:prior.length,cast_count:locked.size,warnings}};
 }
 
 // Match only saved scene assets with exactly the requested cast, never a single
@@ -541,12 +577,12 @@ function balancedCastPrompt(characters,budget=720){
   const room=Math.max(0,per-label.length-22);
   const identity=clean(c.visual_identity,Math.floor(room*.50));
   const outfit=clean(c.signature_outfit,Math.floor(room*.30));
-  const features=clean(c.distinctive_features,Math.floor(room*.20));
+  const features=clean([c.distinctive_features,c.signature_equipment,c.equipment_condition].filter(Boolean).join(", "),Math.floor(room*.20));
   return label+identity+", outfit "+outfit+", features "+features;
  }).join("; ");
 }
 
-const VISUAL_DIRECTION_VERSION="visual-director-v7";
+const VISUAL_DIRECTION_VERSION="visual-director-v8";
 function visualBrief({project,script,scene,sceneIndex,continuation,previousScene}){
  const clean=(v,n)=>String(v||"").replace(/\s+/g," ").trim().slice(0,n);
  const anime=String(project?.style||"").toLowerCase()==="anime";
@@ -558,6 +594,7 @@ function visualBrief({project,script,scene,sceneIndex,continuation,previousScene
   const name=normalizedWords(c?.name).join(" ");
   return name&&(" "+words+" ").includes(" "+name+" ");
  }).slice(0,5);
+ const sceneCast=sceneCharacters.map(c=>{const state=normalizeEquipmentState(scene?.character_equipment?.[c.id],c);return {...c,signature_outfit:state.outfit,signature_equipment:state.equipment,equipment_condition:state.condition==="normal"?"":state.condition};});
  const visual=clean(scene?.visual_prompt,380),moment=clean(scene?.voiceover,180);
  const shotHint=/\b(wide shot|establishing shot|panorama|aerial)\b/i.test(visual)?"Wide establishing shot":/\b(close.up|macro)\b/i.test(visual)?"Intimate close-up":/\b(tracking|chase|running)\b/i.test(visual)?"Dynamic medium tracking shot": ["Wide establishing shot","Medium action shot","Close-up detail","Low-angle shot","Over-the-shoulder","Wide consequence shot","Emotional final shot"][Math.max(0,sceneIndex)%7];
  const style=anime?"Premium original 2D anime film still, expressive cel shading, painted environment, consistent linework and palette.":"Cinematic photorealistic film still, natural anatomy, motivated lighting, coherent lens and color grade.";
@@ -570,7 +607,7 @@ function visualBrief({project,script,scene,sceneIndex,continuation,previousScene
  };
  if(sceneCharacters.length>1)append("Group staging: ","Show each named person once. Separate silhouettes and clothing. Do not swap faces, outfits or accessories between subjects.",160);
  const castBudget=Math.min(760,1700-prompt.length-"Cast lock: ".length-2);
- if(castBudget>0)append("Cast lock: ",balancedCastPrompt(sceneCharacters,castBudget),castBudget);
+ if(castBudget>0)append("Cast lock: ",balancedCastPrompt(sceneCast,castBudget),castBudget);
  if(sceneIndex===0&&continuation)append("Previous ending: ",continuation.ending_state||continuation.previous_ending_visual_prompt,170);
  append("Character bible: ",script?.character_bible||continuation?.character_bible,200);
  append("Previous action (do not repeat): ",previousScene?.voiceover,100);
@@ -855,7 +892,7 @@ async function generateScriptWithProviders(env, project, continuation = null) {
     project.style === "anime"
       ? "You are a Japanese anime short-film director and storyboard artist. Create a coherent anime episode, not a slideshow. Design recurring characters and preserve their exact appearance across every scene."
       : "You are a professional short-form documentary director and storyboard artist. Create a coherent visual story, not a random image slideshow.",
-    `Return exactly one valid JSON object with this schema: {"title":"string","hook":"string","narration":"string","scenes":[{"scene":"number","duration_seconds":"number","voiceover":"string","visual_prompt":"string","on_screen_text":"string","transition":"string","character_ids":["stable-slug"]}],"closing":"string","cta":"string","estimated_duration_seconds":"number","series_summary":"string","character_bible":"string","characters":[{"id":"stable-slug","name":"string","role":"string","visual_identity":"string","signature_outfit":"string","distinctive_features":"string"}],"ending_state":"string","youtube_title_options":["string","string","string"],"youtube_description":"string","youtube_tags":["string"],"hashtags":["string"],"thumbnail_text":"string","pinned_comment":"string"}.`,
+    `Return exactly one valid JSON object with this schema: {"title":"string","hook":"string","narration":"string","scenes":[{"scene":"number","duration_seconds":"number","voiceover":"string","visual_prompt":"string","on_screen_text":"string","transition":"string","character_ids":["stable-slug"],"equipment_changes":[{"character_id":"stable-slug","field":"outfit|equipment|condition","value":"string","evidence":"exact narration quote"}]}],"closing":"string","cta":"string","estimated_duration_seconds":"number","series_summary":"string","character_bible":"string","characters":[{"id":"stable-slug","name":"string","role":"string","visual_identity":"string","signature_outfit":"string","signature_equipment":"string","distinctive_features":"string"}],"ending_state":"string","youtube_title_options":["string","string","string"],"youtube_description":"string","youtube_tags":["string"],"hashtags":["string"],"thumbnail_text":"string","pinned_comment":"string"}.`,
     "Narration must contain " + minWords + " to " + maxWords + " spoken words (aim for " + targetWords + "). Keep it natural and avoid padding.",
     "VOCABULARY: Use broad, precise, varied vocabulary suited to the topic. Mix short punchy lines with longer flowing sentences. Prefer concrete verbs, specific nouns, sensory detail, fresh comparisons and conversational phrasing. Vary sentence openings, transitions and sentence rhythm. Avoid thesaurus stuffing, cliches, filler, repeated adjectives, repeated rhetorical questions and robotic phrases such as Imagine this, In this video, Let us dive in. Every sentence must add a fact, image, emotion or forward movement.",
     "VOICE-OVER PERFORMANCE: Write for the ear, not the page. Use clear spoken English and natural contractions when they fit. Most sentences should be easy to say in one breath; favor roughly 8–18 words, while deliberately varying length for impact. Break up overloaded sentences instead of chaining several clauses. Use commas and periods for natural pauses; do not rely on repeated ellipses, exclamation marks, or rhetorical questions. Avoid starting consecutive sentences with the same word and do not overuse transitions such as But, And, Now, or Then. Avoid fragments that sound accidental, tongue-twisters, dense lists of names, and formal essay phrases. Read every line mentally as narration and rewrite anything stiff, vague, repetitive, or difficult to pronounce.",
@@ -866,7 +903,7 @@ async function generateScriptWithProviders(env, project, continuation = null) {
     "YOUTUBE PUBLISHING PACK: Provide 3 distinct concise title options. Write a useful description with a strong first 2 lines, concise summary, relevant context and natural CTA; no keyword stuffing. Provide 8–15 relevant search tags as plain phrases without #, 3–5 relevant hashtags with #, thumbnail_text of 2–5 punchy mobile-readable words that does not simply repeat the title, and a pinned_comment that invites a genuine response.",
     "Create 5 to 7 scenes covering the full target duration. Scene voiceovers must divide the narration in order, preserve its exact sequence, and collectively cover the whole narration.",
     "STORYBOARD RULES: Every scene must depict the exact event, person, place, object, or action being described by that scene's voiceover. Build a logical beginning-middle-ending sequence. Each scene must be a new visual moment and materially different from the previous scene; never reuse the same image idea, pose, camera angle, or setting just to fill time.",
-    "CHARACTER CAST: Return 1–5 recurring character profiles with stable id, name, role, visual_identity, signature_outfit and distinctive_features. Keep each design distinct and consistent. For each scene return character_ids containing exactly the stable IDs visibly present, or [] when none. Mention named characters in scene visual prompts where natural. Return an empty characters array if none. "+
+    "CHARACTER CAST: Return 1–5 recurring character profiles with stable id, name, role, visual_identity, signature_outfit and distinctive_features. Keep each design distinct and consistent. Record signature_equipment for each recurring character. Only include equipment_changes when the narration explicitly describes a new outfit, equipment acquisition/loss or visible damage; quote the exact scene narration as evidence. Otherwise use []. For each scene return character_ids containing exactly the stable IDs visibly present, or [] when none. Mention named characters in scene visual prompts where natural. Return an empty characters array if none. "+
     "VISUAL PROMPT RULES: Write each visual_prompt as a concrete image-generation instruction describing one specific photographic/cinematic moment, including subject, action, setting, and shot framing. Make prompts specific and distinct, not vague mood words. Keep recurring people recognizably consistent across scenes by repeating concise identity, age range, hairstyle, clothing, and other non-sensitive visual details when relevant. Keep the overall art direction, color palette, lighting, and realism consistent across the whole story.",
     "Never request collages, grids, split screens, contact sheets, storyboards, comic panels, screenshots, posters, infographics, UI, multiple frames, or images containing text. Each visual must be one clean full-frame scene. No text, captions, logos, borders, or watermarks in the image.",
     "Keep each on_screen_text under 8 words and each transition to a few words. Scene voiceovers must preserve the narration sequence exactly, covering every sentence once without omissions or duplication. Keep narration smooth for TTS: clean punctuation, pronounceable names, no stage directions, emoji, markdown or bracketed sound effects. Start with a strong 2-second hook and finish with a natural CTA. Return JSON only; no markdown or commentary.",
@@ -882,6 +919,7 @@ async function generateScriptWithProviders(env, project, continuation = null) {
       "CHARACTER BIBLE — preserve names, faces, hairstyles, clothing, personalities and relationships exactly: " + String(continuation.character_bible || "Preserve the same established characters and designs.").slice(0,1200),
       "EXACT ENDING STATE OF LAST EPISODE: " + String(continuation.ending_state || continuation.previous_ending_voiceover || "").slice(0,900),
       "ESTABLISHED CHARACTER CAST (preserve stable IDs and visual identities): " + JSON.stringify(Array.isArray(continuation.previous_characters)?continuation.previous_characters:[]).slice(0,2400),
+      "CURRENT COSTUME AND EQUIPMENT STATE: " + JSON.stringify(continuation.equipment_state||{}).slice(0,1600),
       "LAST SHOT VISUAL DESCRIPTION: " + String(continuation.previous_ending_visual_prompt || "").slice(0,800),
       "CONTINUITY RULES: Open on the same moment, place and action where the previous episode ended. Carry forward unresolved actions and emotional stakes. Do not repeat the opening, summarize the previous episode, change character identities, outfits or visual world without story reason, or resolve the cliffhanger immediately. Advance the plot naturally. Make the final scene lead clearly into a possible next episode. Return updated series_summary, character_bible and ending_state for the next continuation."
     ] : [])
@@ -985,6 +1023,8 @@ async function processScriptQueueMessage(message, env) {
   script.characters=dna.characters;
   if(Array.isArray(script.scenes))script.scenes=dna.scenes;
   script._character_dna=dna.report;
+  script._equipment_continuity=dna.equipment.report;
+  script.equipment_state=dna.equipment.ending_state;
   if(!script||typeof script!=="object"||!Array.isArray(script.scenes)||!script.narration)throw new Error("AI response is missing required script fields.");
   await env.DB.prepare("UPDATE generations SET status='completed',output_json=?,error_message=NULL,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(JSON.stringify({...script,_quality:result.quality,_provider:result.provider,_provider_type:"external-api",_model:result.model}),generationId,userId).run();
   await env.DB.prepare("UPDATE projects SET status='completed',updated_at=unixepoch() WHERE id=? AND user_id=?").bind(projectId,userId).run();
@@ -2996,6 +3036,7 @@ async function handle(request, env) {
         root_project_id:rootProjectId, episode_number:episodeNumber, previous_project_id:parentId,
         previous_title:previousScript.title||parent.title,
         previous_characters:(Array.isArray(previousScript.characters)?previousScript.characters:[]).slice(0,8).map(characterContinuitySnapshot).filter(c=>c.id&&c.name&&c.visual_identity),
+        equipment_state:previousScript.equipment_state||{},
         previous_narration:String(previousScript.narration||"").slice(-2600),
         previous_ending_voiceover:String(lastScene.voiceover||"").slice(0,900),
         previous_ending_visual_prompt:String(lastScene.visual_prompt||endingVisual?.prompt||"").slice(0,1000),
@@ -3177,7 +3218,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, calendarInput, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot, selectSocialConnection };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, calendarInput, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot, selectSocialConnection };
 
 export default {
   async queue(batch, env) {
