@@ -28,3 +28,20 @@ test('momentum needs two complete seven-day windows',()=>{
  assert.equal(buildContentIntelligence([],daily.slice(1),end).momentum,null);
  assert.equal(buildContentIntelligence([],daily.map((d,i)=>({...d,views:i<7?0:20})),end).momentum.change_percent,null);
 });
+
+test('opportunity ranking incorporates observed retention with sufficient samples',()=>{
+ const watched=(id,pct,engaged=200)=>({...video(id,1000,20),average_view_percentage:pct,engaged_views:engaged});
+ const x=buildContentIntelligence([watched('a',40),watched('b',80),watched('c',120)],[],'2026-12-07');
+ assert.equal(x.version,'channel-opportunity-v2');
+ assert.equal(x.retention_cohort_size,3);
+ assert.equal(x.median_average_view_percentage,80);
+ assert.equal(x.ideas[0].source_video_id,'c');
+ assert.equal(x.ideas[0].evidence.average_view_percentage,120);
+ assert.deepEqual(x.ideas[0].evidence.available_signals,['views','engagement','retention']);
+});
+test('missing or low-sample retention is not imputed',()=>{
+ const x=buildContentIntelligence([{...video('a',1000),average_view_percentage:90,engaged_views:99},{...video('b',1000),average_view_percentage:70,engaged_views:200},video('c',1000)],[],'2026-12-07');
+ assert.equal(x.retention_cohort_size,1);
+ assert.equal(x.median_average_view_percentage,null);
+ assert.ok(x.ideas.every(i=>i.evidence.retention_score===null&&i.confidence==='limited'));
+});

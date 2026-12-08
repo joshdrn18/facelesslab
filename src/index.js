@@ -748,7 +748,7 @@ async function imageFingerprint(bytes){
  return Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("");
 }
 
-const CONTENT_INTELLIGENCE_VERSION="channel-opportunity-v1";
+const CONTENT_INTELLIGENCE_VERSION="channel-opportunity-v2";
 function buildContentIntelligence(videos,daily,periodEnd){
  const metric=v=>typeof v==="number"&&Number.isFinite(v)&&v>=0?v:null;
  const unique=new Map();
@@ -757,7 +757,7 @@ function buildContentIntelligence(videos,daily,periodEnd){
   if(!id||!title||/^(YouTube video|Untitled video)$/i.test(title)||views===null||views<1||unique.has(id))continue;
   const interactions=[v.likes,v.comments,v.shares].map(metric);
   const subs=metric(v.subscribers_gained);
-  unique.set(id,{video_id:id,title,views,interactions:interactions.every(x=>x!==null)?interactions.reduce((a,b)=>a+b,0):null,subs});
+  unique.set(id,{video_id:id,title,views,interactions:interactions.every(x=>x!==null)?interactions.reduce((a,b)=>a+b,0):null,subs,engaged:metric(v.engaged_views),retention:metric(v.average_view_percentage)});
  }
  const rows=[...unique.values()].sort((a,b)=>b.views-a.views).slice(0,10);
  const baseline=rows.length?rows.map(v=>v.views).sort((a,b)=>a-b)[Math.floor(rows.length/2)]:null;
@@ -765,17 +765,24 @@ function buildContentIntelligence(videos,daily,periodEnd){
  const allEngagement=rows.length>0&&rows.every(v=>v.interactions!==null);
  const baselineRate=allEngagement&&sum?rows.reduce((a,v)=>a+v.interactions,0)/sum:null;
  const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+ const retentionCohort=rows.filter(v=>v.engaged!==null&&v.engaged>=100&&v.retention!==null&&v.retention>0);
+ const median=values=>{const s=[...values].sort((a,b)=>a-b),i=Math.floor(s.length/2);return s.length%2?s[i]:(s[i-1]+s[i])/2;};
+ const retentionBaseline=retentionCohort.length>=3?median(retentionCohort.map(v=>v.retention)):null;
  const ideas=rows.map(v=>{
   const viewsScore=clamp(50+25*Math.log2(v.views/baseline),0,100);
   const rate=v.interactions===null?null:v.interactions/v.views;
   // Prior shrinks small-sample interaction rates toward observed cohort mean.
   const adjusted=rate===null||baselineRate===null?null:(v.interactions+200*baselineRate)/(v.views+200);
   const engagementScore=adjusted===null||baselineRate<=0?null:clamp(50+25*Math.log2(Math.max(.01,adjusted/baselineRate)),0,100);
-  const score=Math.round(engagementScore===null?viewsScore:.75*viewsScore+.25*engagementScore);
-  const confidence=rows.length>=5&&v.views>=500?"moderate":"limited";
+  const retentionScore=retentionBaseline!==null&&v.engaged!==null&&v.engaged>=100&&v.retention!==null&&v.retention>0?clamp(50+25*Math.log2(v.retention/retentionBaseline),0,100):null;
+  const weights={views:.55,engagement:.20,retention:.25};
+  const components=[["views",viewsScore],["engagement",engagementScore],["retention",retentionScore]].filter(([,value])=>value!==null);
+  const score=Math.round(components.reduce((n,[key,value])=>n+weights[key]*value,0)/components.reduce((n,[key])=>n+weights[key],0));
+  const confidence=rows.length>=5&&v.views>=500&&retentionScore!==null&&engagementScore!==null?"moderate":"limited";
+  const evidence={views_score:Math.round(viewsScore),engagement_score:engagementScore===null?null:Math.round(engagementScore),retention_score:retentionScore===null?null:Math.round(retentionScore),average_view_percentage:v.retention,engaged_views:v.engaged,available_signals:components.map(([key])=>key)};
   const serial=/\b(?:part|episode|ep)\s*[-:#]?\s*\d+\b/i.test(v.title);
   const angle=serial?"Continue with a new consequential story beat":"Explore a distinct unanswered question";
-  return {source_video_id:v.video_id,source_title:v.title,title:angle+": "+v.title,score,confidence,views:v.views,engagement_rate:rate===null?null:Number((rate*100).toFixed(2)),subscribers_gained:v.subs,
+  return {source_video_id:v.video_id,source_title:v.title,title:angle+": "+v.title,score,confidence,evidence,views:v.views,engagement_rate:rate===null?null:Number((rate*100).toFixed(2)),subscribers_gained:v.subs,
    brief:"Use the existing video '"+v.title+"' as a topic signal, not material to copy. "+(serial?"Continue only from the newest approved episode and preserve established characters. Develop a genuinely new conflict or consequence; do not repeat the source episode or invent an episode number.":"Choose a distinct related question and verify factual claims with reliable sources before scripting.")+" Start with a concrete hook, establish stakes, develop three new beats and provide a meaningful payoff. Use original narration and visual assets."};
  }).sort((a,b)=>b.score-a.score||b.views-a.views).slice(0,3);
  const byDate=new Map();
@@ -791,7 +798,7 @@ function buildContentIntelligence(videos,daily,periodEnd){
    momentum={previous_7d_views:older,recent_7d_views:recent,change_percent:older>0?Number(((recent-older)/older*100).toFixed(1)):null,period_end:periodEnd};
   }
  }
- return {version:CONTENT_INTELLIGENCE_VERSION,source:"own_channel_top_video_cohort",cohort_size:rows.length,median_views:baseline,momentum,ideas,limitations:"Relative heuristic among returned top videos, not a viral probability or external trend. Reporting delays, video age and missing retention metrics may affect ranking."};
+ return {version:CONTENT_INTELLIGENCE_VERSION,source:"own_channel_top_video_cohort",cohort_size:rows.length,median_views:baseline,retention_cohort_size:retentionCohort.length,median_average_view_percentage:retentionBaseline,momentum,ideas,limitations:"Relative heuristic among returned top videos, not a viral probability or external trend. Available signals are reweighted, not imputed. Retention comparisons require three videos with at least 100 engaged views each; loops may exceed 100%. Reporting delays, video age and selection bias may affect ranking."};
 }
 
 const RESEARCH_DAILY_CAP=5;
