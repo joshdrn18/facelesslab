@@ -14,6 +14,7 @@ import {atmospherePlan,atmosphereFilter} from './scene-atmosphere.mjs';
 import {planTransitions,transitionGraph} from './scene-transitions.mjs';
 
 import {planComposition,compositionFilter} from './scene-composition.mjs';
+import {planSoundDesign,synthesizeSoundWav} from './sound-design.mjs';
 
 export const RENDER_PROFILE = 'native-cinematic-v15';
 // Resolve a bounded camera vocabulary from the storyboard, never raw filter text.
@@ -134,7 +135,7 @@ function probe(path){
 function ffmpeg(args,cwd){
   execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-nostdin','-y',...args],{cwd,timeout:180000,maxBuffer:2*1024*1024,stdio:['ignore','pipe','pipe']});
 }
-export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=720,fps=30,motion='cinematic',style='anime',atmosphere=true}){
+export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=720,fps=30,motion='cinematic',style='anime',atmosphere=true,soundDesign=false}){
   if(!Array.isArray(scenes)||!scenes.length||scenes.length>20)throw Error('Invalid scenes');
   if(![480,720,1080].includes(quality)||![24,30].includes(fps))throw Error('Unsupported render profile');
   const width=quality,height=quality===480?854:quality===720?1280:1920;
@@ -155,6 +156,7 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
   const aligned=speechAlignedWeights(scenes,cues,seconds);
   const frames=allocateSceneFrames(aligned||scenes.map(s=>Number(s.weight)),seconds,fps);
   const transitions=planTransitions(scenes,frames,fps);
+  const soundPlan=soundDesign===true?planSoundDesign(scenes,frames,fps):{profile:'procedural-sfx-v1',events:[]};
   const work=await mkdtemp(join(tmpdir(),'faceless-native-'));
   try{
     const list=[];
@@ -204,17 +206,25 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
       if(i>0){const prev='scene-'+String(i-1).padStart(3,'0')+'.mp4';if(!list.includes("file '"+prev+"'"))await rm(join(work,prev),{force:true});}
     }
     await writeFile(join(work,'scenes.txt'),list.join('\n')+'\n');
-    const args=['-f','concat','-safe','0','-i','scenes.txt','-i',voice,'-map','0:v:0','-map','1:a:0'];
+    const args=['-f','concat','-safe','0','-i','scenes.txt','-i',voice];
+    const mixed=soundPlan.events.length>0;
+    if(mixed){
+      await writeFile(join(work,'foley.wav'),synthesizeSoundWav(soundPlan));
+      const graph='[1:a]aresample=48000,aformat=channel_layouts=stereo,asplit=2[narration][key];[2:a]aformat=channel_layouts=stereo[fx];[fx][key]sidechaincompress=threshold=0.025:ratio=6:attack=15:release=180[ducked];[narration][ducked]amix=inputs=2:duration=first:normalize=0,'+AUDIO_MASTER_FILTER+'[master]';
+      args.push('-i','foley.wav','-filter_complex',graph,'-map','0:v:0','-map','[master]');
+    }else args.push('-map','0:v:0','-map','1:a:0');
     if(cues?.length){
       await writeFile(join(work,'captions.ass'),buildCaptionAss(cues,seconds,width,height));
       // Burn captions AFTER camera motion so subtitle positions stay stable.
       args.push('-vf','ass=captions.ass','-filter_threads','1','-c:v','libx264','-threads','2','-preset','fast','-crf','20');
     }else args.push('-c:v','copy');
-    args.push('-c:a','aac','-b:a','160k','-af',AUDIO_MASTER_FILTER,'-t',String(seconds),'-movflags','+faststart',output);
+    args.push('-c:a','aac','-b:a','160k');
+    if(!mixed)args.push('-af',AUDIO_MASTER_FILTER);
+    args.push('-t',String(seconds),'-movflags','+faststart',output);
     ffmpeg(args,work);
     const rendered=probe(output),v=rendered.streams?.find(s=>s.codec_type==='video'),a=rendered.streams?.find(s=>s.codec_type==='audio');
     if(!v||!a||v.width!==width||v.height!==height||v.codec_name!=='h264'||Math.abs(Number(rendered.format.duration)-seconds)>.15)throw Error('Native render validation failed');
     ffmpeg(['-xerror','-i',output,'-f','null','-'],work);
-    return {profile:RENDER_PROFILE,width,height,fps,performance:{elapsed_ms:Math.round(performance.now()-started),scene_timings:timings,render_speed:Number((seconds*1000/Math.max(1,performance.now()-started)).toFixed(3))},grading:{profile:'coherent-color-v1',moods:grades.map(g=>g.mood)},atmosphere:{profile:'restrained-atmosphere-v1',scenes:atmosphereReport},transitions:{profile:'frame-preserving-v1',boundaries:transitions},composition:{profile:'safe-framing-v1',scenes:compositionReport},depth:{layered_scenes:depthReport.length,flat_scenes:scenes.length-depthReport.length,details:depthReport},similarity,scene_timing:aligned?'verified-word-timestamps':'weighted-estimate',audio_mastering:{target_lufs:-16,true_peak_target_db:-1.5},frames:frames.reduce((a,b)=>a+b,0),duration:Number(rendered.format.duration),bytes:(await stat(output)).size};
+    return {profile:RENDER_PROFILE,width,height,fps,performance:{elapsed_ms:Math.round(performance.now()-started),scene_timings:timings,render_speed:Number((seconds*1000/Math.max(1,performance.now()-started)).toFixed(3))},grading:{profile:'coherent-color-v1',moods:grades.map(g=>g.mood)},atmosphere:{profile:'restrained-atmosphere-v1',scenes:atmosphereReport},transitions:{profile:'frame-preserving-v1',boundaries:transitions},composition:{profile:'safe-framing-v1',scenes:compositionReport},depth:{layered_scenes:depthReport.length,flat_scenes:scenes.length-depthReport.length,details:depthReport},similarity,scene_timing:aligned?'verified-word-timestamps':'weighted-estimate',audio_mastering:{target_lufs:-16,true_peak_target_db:-1.5},sound_design:{profile:soundPlan.profile,enabled:soundDesign===true,mixed,ducking:mixed?'speech-sidechain':null,events:soundPlan.events},frames:frames.reduce((a,b)=>a+b,0),duration:Number(rendered.format.duration),bytes:(await stat(output)).size};
   }finally{await rm(work,{recursive:true,force:true});}
 }
