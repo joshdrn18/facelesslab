@@ -1,6 +1,8 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 
-export const QUALITY_PROFILE='media-qc-v1';
+import {inspectVisualTemporal} from './visual-temporal-qc.mjs';
+
+export const QUALITY_PROFILE='media-qc-v2';
 const thresholds=Object.freeze({blackMinSeconds:.6,silenceMinSeconds:1.5,freezeMinSeconds:2.5,blackPixelThreshold:.10,blackRatio:.98,silenceDb:-45,blackFailRatio:.25,silenceFailRatio:.40});
 function number(value){const n=Number(value);return Number.isFinite(n)?n:null;}
 function normalizeIntervals(ranges,duration){
@@ -25,7 +27,7 @@ export function inspectScanLog(log,duration){
  for(const kind of Object.keys(buckets))if(open[kind]!==null)buckets[kind].push([open[kind],duration]);
  return Object.fromEntries(Object.entries(buckets).map(([kind,ranges])=>[kind,normalizeIntervals(ranges,duration)]));
 }
-export function evaluateMediaQuality({duration,video,audio,format,scan,expected}){
+export function evaluateMediaQuality({duration,video,audio,format,scan,expected,temporal=null}){
  const errors=[],warnings=[];
  if(!video||!audio)errors.push('MISSING_VIDEO_OR_AUDIO');
  if(video&&(video.width!==expected.width||video.height!==expected.height))errors.push('RESOLUTION_MISMATCH');
@@ -47,7 +49,17 @@ export function evaluateMediaQuality({duration,video,audio,format,scan,expected}
   // Still-image storytelling can legitimately contain static shots.
   if(scan.freeze.count)warnings.push('STATIC_OR_FROZEN_SEGMENTS');
  }
- return {profile:QUALITY_PROFILE,passed:errors.length===0,errors,warnings,metrics:{duration,fps,size,...scan}};
+ if(temporal){
+  if(temporal.cadence?.passed!==true)errors.push('IRREGULAR_FRAME_CADENCE');
+  const visual=temporal.visual;
+  if(!visual||!Array.isArray(visual.warnings)||!Number.isInteger(visual.frames)||visual.frames!==temporal.cadence?.frames)errors.push('VISUAL_TEMPORAL_SCAN_UNAVAILABLE');
+  else{
+   warnings.push(...visual.warnings);
+   // Sustained high-confidence reversals block; isolated uncertain motion only warns.
+   if(visual.longest_reversal_run>=6&&visual.motion_reversals>=8)errors.push('EXCESSIVE_MOTION_REVERSALS');
+  }
+ }
+ return {profile:QUALITY_PROFILE,passed:errors.length===0,errors,warnings,metrics:{duration,fps,size,...scan,...(temporal?{temporal}:{})}};
 }
 export function inspectMedia(path,{width=720,height=1280,fps=30}={}){
  const data=JSON.parse(execFileSync('ffprobe',['-v','error','-show_streams','-show_format','-of','json',path],{encoding:'utf8',timeout:30000,maxBuffer:1024*1024}));
@@ -59,5 +71,6 @@ export function inspectMedia(path,{width=720,height=1280,fps=30}={}){
  const result=spawnSync('ffmpeg',['-hide_banner','-nostdin','-loglevel','info','-nostats','-xerror','-i',path,'-map','0:v:0','-map','0:a:0','-filter_threads','1','-vf',filters,'-af','silencedetect=n='+thresholds.silenceDb+'dB:d='+thresholds.silenceMinSeconds,'-f','null','-'],{encoding:'utf8',timeout:180000,maxBuffer:4*1024*1024,stdio:['ignore','ignore','pipe']});
  if(result.error||result.status!==0)throw Error('Media QC: full decode or signal scan failed');
  const scan=inspectScanLog(result.stderr,duration);
- return evaluateMediaQuality({duration,video,audio,format:data.format,scan,expected:{width,height,fps}});
+ const temporal=inspectVisualTemporal(path,{fps,duration});
+ return evaluateMediaQuality({duration,video,audio,format:data.format,scan,expected:{width,height,fps},temporal});
 }
