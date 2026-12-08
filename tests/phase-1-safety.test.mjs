@@ -111,3 +111,27 @@ test("rejects inconsistent R2 voice checkpoint without automatic inference", asy
   assert.ok(!c.writes.some(w=>w.sql.includes("status='completed'")));
   assert.deepEqual(c.counts(),{inferenceCalls:0,acks:1});
 });
+
+import {prepareNarration,voiceDirectionPlan} from "../src/voice-direction.js";
+test("voice direction normalizes punctuation without changing narration words or decimal values",()=>{
+ const p=prepareNarration("Dr. Kai’s pulse reached 98.5.  He stopped—then ran.\r\n“Go,” she said.");
+ assert.equal(p.text,"Dr. Kai's pulse reached 98.5. He stopped, then ran.\n\"Go,\" she said.");
+ assert.equal(p.profile,"voice-direction-v1");
+ assert.equal(p.metrics.sentence_count,3);
+ assert.ok(!p.warnings.includes("UNSUPPORTED_STAGE_DIRECTION"));
+});
+test("voice direction flags excessive breath groups and unsupported instructions",()=>{
+ const p=prepareNarration(Array(35).fill("word").join(" ")+". [whisper] Keep going.");
+ assert.ok(p.warnings.includes("LONG_BREATH_GROUP"));
+ assert.ok(p.warnings.includes("UNSUPPORTED_STAGE_DIRECTION"));
+ assert.throws(()=>prepareNarration(" ".repeat(300)));
+ assert.throws(()=>prepareNarration("a".repeat(2001)));
+});
+test("voice direction retains the existing low-cost single-request voice",()=>{
+ const plan=voiceDirectionPlan({scenes:[{voiceover:"The gate opens."},{voiceover:"He steps inside."}]});
+ assert.equal(plan.text,"The gate opens. He steps inside.");
+ assert.equal(plan.model,"@cf/deepgram/aura-1");
+ assert.equal(plan.speaker,"luna");
+ assert.equal(plan.encoding,"mp3");
+ assert.equal(plan.source_characters,plan.text.length);
+});
