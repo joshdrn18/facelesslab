@@ -19,7 +19,7 @@ test('particles stay in side regions with bounded opacity and preserve subtitle 
   const p=atmospherePlan({...args,scene:{atmosphere:mood},frames:24*180});
   for(const q of p.particles){
    assert.ok(q.alpha>=0&&q.alpha<=.18);
-   assert.ok(Math.max(q.y0,q.y1)+q.size<=args.height*.72);
+   assert.ok(Math.max(q.y0,q.y1)+q.size*3<=args.height*.72);
    assert.ok((q.x0<args.width*.22&&q.x1<args.width*.22)||(q.x0>args.width*.78&&q.x1>args.width*.78));
   }
   assert.match(atmosphereFilter(p),/^drawtext=/);
@@ -32,12 +32,13 @@ test('actual FFmpeg produces moving atmospheric detail without changing lower su
  const vf=atmosphereFilter(plan)+',fps=1,format=gray';
  const raw=execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','color=c=black:s=480x854:r=24:d=4','-vf',vf,'-filter_threads','1','-frames:v','3','-threads','1','-f','rawvideo','-pix_fmt','gray','pipe:1'],{timeout:30000,maxBuffer:2000000});
  const bytes=480*854;assert.equal(raw.length,bytes*3);
- const first=raw.subarray(0,bytes),last=raw.subarray(2*bytes,3*bytes);
+ const first=raw.subarray(0,bytes),middle=raw.subarray(bytes,2*bytes),last=raw.subarray(2*bytes,3*bytes);
  let motion=0,lit=0;
  for(let i=0;i<bytes;i++){
-  if(first[i]>5)lit++;
-  if(Math.abs(first[i]-last[i])>5)motion++;
+  if(middle[i]>5)lit++;
+  if(Math.abs(middle[i]-last[i])>5)motion++;
  }
+ assert.ok(first.every(v=>v<=5),'particles fade in from zero');
  assert.ok(lit>0,'overlay rendered');assert.ok(motion>0,'particles move');
  for(let y=700;y<854;y++)for(let x=0;x<480;x++)assert.equal(first[y*480+x],last[y*480+x]);
 });
