@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { visualBrief,imageMime,imageFingerprint,lockCharacterDNA,characterContinuitySnapshot,validCharacterReferenceKey,readCharacterReference,exactGroupReference,balancedCastPrompt,normalizeEquipmentState,planEquipmentContinuity,portraitInput,imageDimensions,validatePortraitImage } from '../src/index.js';
+import { visualBrief,imageMime,imageFingerprint,lockCharacterDNA,characterContinuitySnapshot,validCharacterReferenceKey,readCharacterReference,exactGroupReference,balancedCastPrompt,normalizeEquipmentState,planEquipmentContinuity,normalizeLocationDNA,planWorldContinuity,locationPrompt,portraitInput,imageDimensions,validatePortraitImage } from '../src/index.js';
 test('critical composition rules and actual action survive long character bible',()=>{
  const b=visualBrief({project:{style:'anime'},script:{character_bible:'lore '.repeat(2000),characters:[{name:'Kenji',id:'kenji',visual_identity:'black hair',signature_outfit:'blue jacket'}]},scene:{visual_prompt:'Wide shot of Kenji crossing the station. '+'detail '.repeat(1000),voiceover:'Kenji crosses the station.'},sceneIndex:0,continuation:{ending_state:'The station is dark.'}});
  assert.ok(b.prompt.length<=1700);
@@ -132,4 +132,28 @@ test('equipment state in a scene replaces baseline outfit in the cast prompt',()
  const b=visualBrief({project:{style:'anime'},script:{characters:[c]},scene:{character_ids:['kenji'],visual_prompt:'Kenji stands',voiceover:'Kenji waits.',character_equipment:{kenji:{outfit:'red armor',equipment:'silver sword',condition:'damaged'}}},sceneIndex:0});
  assert.match(b.prompt,/red armor/);assert.match(b.prompt,/silver sword/);assert.doesNotMatch(b.prompt,/old black coat|old axe/);
  assert.equal(normalizeEquipmentState({},c).outfit,'old black coat');
+});
+
+test('world continuity preserves established places, remaps aliases, and rejects unknown scene locations',()=>{
+ const city={id:'night-city',name:'Night City',architecture:'Gothic towers',landmarks:'Silver clocktower',palette:'blue and gold',layout:'Canal between towers'};
+ const p=planWorldContinuity({world_bible:'Different world',world_locations:[{id:'city-v2',name:'Night City',architecture:'Glass skyscrapers'},{id:'dungeon',name:'Dungeon',architecture:'Stone arches'}],scenes:[{scene:1,location_id:'city-v2',location_dna:'untrusted'},{scene:2,location_id:'dungeon'},{scene:3,location_id:'unknown'}]}, {world_bible:'Original fantasy world',world_locations:[city]});
+ assert.equal(p.worldBible,'Original fantasy world');
+ assert.deepEqual(p.locations[0],normalizeLocationDNA(city));
+ assert.equal(p.scenes[0].location_id,'night-city');
+ assert.equal(p.scenes[0].location_dna,undefined);
+ assert.equal(p.scenes[1].location_id,'dungeon');
+ assert.equal(p.scenes[2].location_id,null);
+ assert.ok(p.report.warnings.some(w=>w.code==='LOCATION_DNA_RESTORED'));
+ assert.ok(p.report.warnings.some(w=>w.code==='UNKNOWN_LOCATION'));
+});
+test('location lock enters the actual visual prompt without dropping named cast',()=>{
+ const characters=Array.from({length:3},(_,i)=>({id:'hero'+i,name:'Hero'+i,visual_identity:'black hair '.repeat(50),signature_outfit:'blue coat '.repeat(30)}));
+ const script={characters,world_locations:[{id:'tower',name:'Moon Tower',architecture:'Gothic stone',landmarks:'silver arch',palette:'blue',layout:'spiral stairs'}]};
+ const scene={location_id:'tower',character_ids:characters.map(c=>c.id),visual_prompt:'Wide shot '+ 'environment '.repeat(100),voiceover:'They reach the tower '+ 'action '.repeat(100)};
+ const brief=visualBrief({project:{style:'anime'},script,scene,sceneIndex:1});
+ assert.ok(brief.prompt.length<=1700);
+ assert.match(brief.prompt,/Location lock: Moon Tower/);
+ for(const c of characters)assert.ok(brief.prompt.includes(c.name+':'));
+ assert.match(locationPrompt(script,scene),/silver arch/);
+ assert.equal(locationPrompt(script,{location_id:'other'}),'');
 });
