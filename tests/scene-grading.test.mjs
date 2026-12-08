@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {gradeMood,planSceneGrades,gradingFilter} from '../scripts/scene-grading.mjs';
+import {gradeMood,planSceneGrades,gradingFilter,measureSourceTone,refineSourceGrade} from '../scripts/scene-grading.mjs';
 test('lighting selection accepts only known profiles and safe inferred cues',()=>{
  assert.equal(gradeMood({lighting_mood:'warm',visual_prompt:'night'}),'warm');
  assert.equal(gradeMood({lighting_mood:'eq=brightness=5',visual_prompt:'moonlit night'}),'twilight');
@@ -29,4 +29,21 @@ test('actual FFmpeg grades neutral midtones without excessive clipping',()=>{
  assert.equal(b.length,a.length);
  assert.ok(a[0]-a[2]>b[0]-b[2],'warm profile shifts red relative to blue');
  assert.ok([...a,...b].every(v=>v>70&&v<190),'no excessive midtone clipping');
+});
+
+test('source tone refinement is conservative and protects intentional shadow scenes',()=>{
+ const raw=Uint8Array.from({length:256},(_,i)=>i<128?20:100);
+ const tone=measureSourceTone(raw);
+ assert.deepEqual(tone,{mean:60,p10:20,p90:100});
+ const grade=planSceneGrades([{lighting_mood:'neutral'}])[0];
+ const refined=refineSourceGrade(grade,tone);
+ assert.equal(refined.adjustment,'shadow-lift');
+ assert.ok(refined.grade.brightness>grade.brightness);
+ assert.doesNotThrow(()=>gradingFilter(refined.grade));
+ const night=planSceneGrades([{lighting_mood:'twilight'}])[0];
+ assert.equal(refineSourceGrade(night,tone).adjustment,'preserved');
+ assert.equal(refineSourceGrade(grade,{mean:220,p10:160,p90:250}).adjustment,'highlight-restraint');
+ assert.equal(refineSourceGrade(grade,{mean:8,p10:8,p90:8}).adjustment,'low-detail-preserved');
+ assert.equal(refineSourceGrade(grade,null).adjustment,'unavailable');
+ assert.throws(()=>measureSourceTone(new Uint8Array(4)));
 });
