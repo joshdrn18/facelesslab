@@ -177,6 +177,7 @@ async function runTrackedAI(env, context, model, input) {
   const usesWorkersAiNeurons=String(model||"").startsWith("@cf/");
   const estimatedTtsNeurons=model==="@cf/deepgram/aura-1" ? inputCharacters*FACELESSLAB_TTS_NEURONS_PER_CHARACTER : 0;
   const wouldCrossNeuronSafetyStop=baselineNeurons>=FACELESSLAB_ACCOUNT_NEURON_SOFT_STOP ||
+    (model===PORTRAIT_TEXT_MODEL&&baselineNeurons+160>FACELESSLAB_ACCOUNT_NEURON_SOFT_STOP) ||
     (estimatedTtsNeurons>0 && baselineNeurons+estimatedTtsNeurons>FACELESSLAB_ACCOUNT_NEURON_SOFT_STOP);
   // Fail closed when account-wide usage cannot be verified. Local request counts
   // do not cover other Workers using the same account or delayed inference data.
@@ -204,7 +205,7 @@ async function runTrackedAI(env, context, model, input) {
   const reservation=await env.DB.prepare(
     "UPDATE ai_usage_daily_counters SET member_requests=member_requests+?,faceless_requests=faceless_requests+1,tts_characters=tts_characters+?,updated_at=unixepoch() "+
     "WHERE utc_date=? AND (?=0 OR ?=0 OR member_requests<?) AND faceless_requests<? AND tts_characters+?<=? "+
-    "AND (?=0 OR (analytics_neurons+(tts_characters+?)*?)<?)"
+    "AND (?=0 OR (analytics_neurons+(tts_characters+?)*?+(faceless_requests+1)*160)<?)"
   ).bind(memberIncrement,ttsIncrement,utcDate,memberIncrement,settings.daily_request_limit,settings.daily_request_limit,
     FACELESSLAB_DAILY_AI_REQUEST_LIMIT,ttsIncrement,FACELESSLAB_DAILY_TTS_CHARACTER_LIMIT,
     usesWorkersAiNeurons?1:0,ttsIncrement,FACELESSLAB_TTS_NEURONS_PER_CHARACTER,FACELESSLAB_ACCOUNT_NEURON_SOFT_STOP).run();
@@ -650,10 +651,21 @@ function visualBrief({project,script,scene,sceneIndex,continuation,previousScene
  return {prompt,continuityPrompt,sceneCharacters,version:VISUAL_DIRECTION_VERSION,shotHint};
 }
 const PORTRAIT_IMAGE_PROFILE="portrait-9x16-v1";
-const PORTRAIT_TEXT_MODEL="@cf/stabilityai/stable-diffusion-xl-base-1.0";
+const PORTRAIT_TEXT_MODEL="@cf/black-forest-labs/flux-2-klein-4b";
 const PORTRAIT_WIDTH=576,PORTRAIT_HEIGHT=1024;
-function portraitInput(prompt,extra={}){
- return {prompt:String(prompt).slice(0,2048),width:PORTRAIT_WIDTH,height:PORTRAIT_HEIGHT,num_steps:20,guidance:7.5,negative_prompt:"landscape, square composition, collage, text, watermark, extra people, malformed anatomy",...extra};
+function portraitInput(prompt,references=[],referencePortrait=false){
+ if(!Array.isArray(references)||references.length>4)throw Error("Invalid image reference count.");
+ const form=new FormData();
+ form.append("prompt",String(prompt).slice(0,2048));
+ form.append("width",String(referencePortrait?448:PORTRAIT_WIDTH));
+ form.append("height",String(referencePortrait?448:PORTRAIT_HEIGHT));
+ for(const [i,bytes] of references.entries()){
+  const d=imageDimensions(bytes),mime=imageMime(bytes);
+  if(!d||!mime||d.width>512||d.height>512||d.width<1||d.height<1)throw Error("Reference dimensions exceed Klein input limit.");
+  form.append("input_image_"+i,new Blob([bytes],{type:mime}),"reference-"+i+"."+ (mime==="image/png"?"png":mime==="image/jpeg"?"jpg":"webp"));
+ }
+ const response=new Response(form);
+ return {multipart:{body:response.body,contentType:response.headers.get("content-type")}};
 }
 function imageDimensions(bytes){
  const mime=imageMime(bytes);
@@ -2613,10 +2625,10 @@ async function handle(request, env) {
         "DISTINCTIVE FEATURES: "+String(character.distinctive_features||"").slice(0,350)+".",
         "This is a reusable identity reference, not a story scene. Preserve exact face, hairstyle, eye design, age appearance, body proportions, outfit colors and signature accessories. No other people, no multiple views, no turnaround grid, no text, labels, logos, watermark, props obscuring the body."
       ].join(" ").slice(0,1900);
-      const claimed=await env.DB.prepare("INSERT INTO generations (id,project_id,user_id,stage,status,input_json) SELECT ?,?,?,'character_reference','processing',? WHERE NOT EXISTS (SELECT 1 FROM generations WHERE project_id=? AND user_id=? AND stage='character_reference' AND status='processing' AND json_extract(input_json,'$.character_id')=? AND updated_at>unixepoch()-900)").bind(generationId,projectId,user.id,JSON.stringify({character_id:characterId,character_name:character.name,model:"@cf/black-forest-labs/flux-1-schnell"}),projectId,user.id,characterId).run();
+      const claimed=await env.DB.prepare("INSERT INTO generations (id,project_id,user_id,stage,status,input_json) SELECT ?,?,?,'character_reference','processing',? WHERE NOT EXISTS (SELECT 1 FROM generations WHERE project_id=? AND user_id=? AND stage='character_reference' AND status='processing' AND json_extract(input_json,'$.character_id')=? AND updated_at>unixepoch()-900)").bind(generationId,projectId,user.id,JSON.stringify({character_id:characterId,character_name:character.name,model:PORTRAIT_TEXT_MODEL}),projectId,user.id,characterId).run();
       if(Number(claimed.meta?.changes||0)!==1)return json({ok:false,error:"Reference generation already in progress."},409);
       try{
-        const result=await runTrackedAI(env,{user_id:user.id,project_id:projectId,generation_id:generationId,stage:"character_reference",input_characters:prompt.length},"@cf/black-forest-labs/flux-1-schnell",{prompt,steps:4});
+        const result=await runTrackedAI(env,{user_id:user.id,project_id:projectId,generation_id:generationId,stage:"character_reference",input_characters:prompt.length},PORTRAIT_TEXT_MODEL,portraitInput(prompt,[],true));
         const value=typeof result==="string"?result:result?.image;
         let bytes;
         if(typeof value==="string"){const binary=atob(value),out=new Uint8Array(binary.length);for(let i=0;i<binary.length;i++)out[i]=binary.charCodeAt(i);bytes=out;}
@@ -2625,7 +2637,8 @@ async function handle(request, env) {
         else if(ArrayBuffer.isView(value))bytes=new Uint8Array(value.buffer,value.byteOffset,value.byteLength);
         else throw new Error("Image model returned an unsupported character reference.");
         const mime=imageMime(bytes);
-        if(!mime||bytes.byteLength>5*1024*1024)throw new Error("Malformed or oversized character reference.");
+        const d=imageDimensions(bytes);
+        if(!mime||!d||d.width<256||d.height<256||d.width>512||d.height>512||bytes.byteLength>5*1024*1024)throw new Error("Malformed or oversized character reference.");
         const hash=await imageFingerprint(bytes),extension=mime==="image/png"?"png":mime==="image/jpeg"?"jpg":"webp";
         const objectKey="users/"+user.id+"/projects/"+projectId+"/character-references/"+characterId+"--"+generationId+"."+extension;
         await env.MEDIA.put(objectKey,bytes,{httpMetadata:{contentType:mime,cacheControl:"private, max-age=3600"},customMetadata:{userId:user.id,projectId,characterId,generationId,contentHash:hash}});
@@ -2635,7 +2648,7 @@ async function handle(request, env) {
         character.character_reference_mime_type=mime;
         const attached=await env.DB.prepare("UPDATE generations SET output_json=?,updated_at=unixepoch() WHERE id=? AND user_id=? AND output_json=?").bind(JSON.stringify(script),row.id,user.id,row.output_json).run();
         if(Number(attached.meta?.changes||0)!==1){await env.MEDIA.delete(objectKey).catch(()=>{});throw new Error("Character profile changed while generating reference. No reference attached.");}
-        const output={character_id:characterId,character_name:character.name,object_key:objectKey,mime_type:mime,content_sha256:hash,bytes:bytes.byteLength,model:"@cf/black-forest-labs/flux-1-schnell"};
+        const output={character_id:characterId,character_name:character.name,object_key:objectKey,mime_type:mime,content_sha256:hash,bytes:bytes.byteLength,model:PORTRAIT_TEXT_MODEL};
         await env.DB.prepare("UPDATE generations SET status='completed',output_json=?,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(JSON.stringify(output),generationId,user.id).run();
         return json({ok:true,character:{...character,reference_url:"/api/projects/"+projectId+"/characters/"+characterId+"/reference/image"}},201);
       }catch(error){
@@ -2756,7 +2769,7 @@ async function handle(request, env) {
       if(Array.isArray(scene.character_ids)&&scene.character_ids.length===0){referenceObjectKey=null;referenceSource=null;selectedCharacterReferenceId=null;}
       if(referenceObjectKey&&!String(referenceObjectKey).startsWith("users/"+user.id+"/projects/"))return json({ok:false,error:"Invalid visual reference ownership."},403);
       const generationId=crypto.randomUUID();
-      const preferredModel=referenceObjectKey?"@cf/runwayml/stable-diffusion-v1-5-img2img":PORTRAIT_TEXT_MODEL;
+      const preferredModel=PORTRAIT_TEXT_MODEL;
       await env.DB.prepare("INSERT INTO generations (id,project_id,user_id,stage,status,input_json) VALUES (?,?,?,'visuals','processing',?)").bind(generationId,projectId,user.id,JSON.stringify({model:preferredModel,scene_number:sceneNumber,prompt,reference_object_key:referenceObjectKey,reference_source:referenceSource})).run();
       try{
         let bytes=null,actualModel=preferredModel,continuityMode=referenceObjectKey?"image-to-image":"text-to-image",continuityFallback=null,referenceStrength=null;
@@ -2770,29 +2783,29 @@ async function handle(request, env) {
           if(typeof ReadableStream!=="undefined"&&result instanceof ReadableStream)return new Uint8Array(await new Response(result).arrayBuffer());
           throw new Error("Image model returned an unsupported image response.");
         };
-        if(referenceObjectKey){
-          try{
-            if(selectedCharacterReferenceId){const verified=await readCharacterReference(env,sceneCharacters[0],user.id);if(!verified)throw new Error("Saved individual reference failed integrity verification.");}
-            const referenceObject=await env.MEDIA.get(referenceObjectKey);
-            if(!referenceObject)throw new Error("The saved continuity reference image is missing from R2.");
-            const referenceBytes=new Uint8Array(await referenceObject.arrayBuffer());
-            if(!referenceBytes.byteLength||referenceBytes.byteLength>5*1024*1024)throw new Error("The continuity reference image is empty or larger than 5 MB.");
-            if(groupReference&&await imageFingerprint(referenceBytes)!==groupReference.sha256)throw new Error("Group reference failed integrity verification.");
-            const strength=["series_character_reference","project_character_reference"].includes(referenceSource)?0.44:referenceSource==="previous_episode_ending"?0.42:0.50;
-            referenceStrength=strength;
-            const result=await runTrackedAI(env,{user_id:user.id,project_id:projectId,generation_id:generationId,stage:"visuals",input_characters:continuityPrompt.length,input_bytes:referenceBytes.byteLength},"@cf/runwayml/stable-diffusion-v1-5-img2img",{
-              prompt:continuityPrompt,
-              image:Array.from(referenceBytes),strength,guidance:7.5,num_steps:20,width:PORTRAIT_WIDTH,height:PORTRAIT_HEIGHT,
-              negative_prompt:"different character, changed face, changed hairstyle, changed outfit, inconsistent art style, duplicate people, collage, split screen, text, watermark"
-            });
-            bytes=await readImageResult(result);
-          }catch(referenceError){
-            if(isAIQuotaStop(referenceError)||[401,402,403,429].includes(Number(referenceError?.status))||/8007|safety filter|nsfw|billing|quota|rate limit/i.test(String(referenceError?.message||"")))throw referenceError;
-            continuityFallback=String(referenceError.message||referenceError).slice(0,240);
-            const fallbackResult=await runTrackedAI(env,{user_id:user.id,project_id:projectId,generation_id:generationId,stage:"visuals",input_characters:prompt.length},PORTRAIT_TEXT_MODEL,portraitInput(prompt));
-            bytes=await readImageResult(fallbackResult);actualModel=PORTRAIT_TEXT_MODEL;continuityMode="text-fallback";
+        const inputs=[],labels=[];
+        // Prefer verified individual references. Existing large portraits remain reusable
+        // as stored assets but cannot be sent directly to Klein's 512px input limit.
+        for(const c of sceneCharacters.slice(0,4)){
+          if(!c.character_reference_object_key)continue;
+          const verified=await readCharacterReference(env,c,user.id);
+          const d=verified&&imageDimensions(verified.bytes);
+          if(verified&&d&&d.width<=512&&d.height<=512){inputs.push(verified.bytes);labels.push(c.name);}
+        }
+        if(!inputs.length&&referenceObjectKey){
+          const object=await env.MEDIA.get(referenceObjectKey);
+          if(object&&Number(object.size)<=5*1024*1024){
+            const candidate=new Uint8Array(await object.arrayBuffer()),d=imageDimensions(candidate);
+            if(d&&d.width<=512&&d.height<=512&&(!groupReference||await imageFingerprint(candidate)===groupReference.sha256)){
+              inputs.push(candidate);labels.push("previous scene");
+            }
           }
-        }else{const result=await runTrackedAI(env,{user_id:user.id,project_id:projectId,generation_id:generationId,stage:"visuals",input_characters:prompt.length},PORTRAIT_TEXT_MODEL,portraitInput(prompt));bytes=await readImageResult(result);}
+        }
+        const instruction=inputs.length?continuityPrompt+" Reference order: "+labels.map((name,i)=>"image "+i+" = "+name).join("; ")+".":prompt;
+        continuityMode=inputs.length?"image-to-image":referenceObjectKey?"text-fallback":"text-to-image";
+        if(referenceObjectKey&&!inputs.length)continuityFallback="Reference unavailable or exceeds 512px model limit; text-only conditioning.";
+        const result=await runTrackedAI(env,{user_id:user.id,project_id:projectId,generation_id:generationId,stage:"visuals",input_characters:instruction.length,input_bytes:inputs.reduce((sum,b)=>sum+b.byteLength,0)},PORTRAIT_TEXT_MODEL,portraitInput(instruction,inputs));
+        bytes=await readImageResult(result);
         const mimeType=imageMime(bytes);
         if(!mimeType)throw new Error("Image model returned an unsupported, malformed or oversized image.");
         const dimensions=validatePortraitImage(bytes);
@@ -2805,7 +2818,7 @@ async function handle(request, env) {
         // Scene one becomes the persistent character-reference frame. Reuse it instead of
         // generating an extra portrait, keeping image-generation cost and storage low.
         const characterReferenceObjectKey=referenceObjectKey||objectKey;
-        const output={object_key:objectKey,mime_type:mimeType,bytes:bytes.byteLength,content_sha256:contentHash,visual_direction_version:visualDirectionVersion,continuity_qc_profile:CONTINUITY_QC_PROFILE,continuity_fingerprint:continuityHash,image_profile:PORTRAIT_IMAGE_PROFILE,width:dimensions.width,height:dimensions.height,camera_hint:shotHint,character_ids:sceneCharacters.map(c=>c.id).filter(Boolean),character_dna_version:CHARACTER_DNA_VERSION,equipment_continuity_version:EQUIPMENT_CONTINUITY_VERSION,world_continuity_version:WORLD_CONTINUITY_VERSION,location_id:scene.location_id||null,character_equipment:Object.fromEntries(sceneCharacters.map(c=>[c.id,normalizeEquipmentState(scene?.character_equipment?.[c.id],c)])),cast_conditioning:sceneCharacters.length>1?(groupReference&&continuityMode==="image-to-image"?"matched_group_reference":"balanced_text_cast"):sceneCharacters.length===1?(selectedCharacterReferenceId&&continuityMode==="image-to-image"?"individual_reference":"single_cast_prompt"):"no_named_cast",group_reference_verified:Boolean(groupReference&&continuityMode==="image-to-image"),provider:"cloudflare-workers-ai",model:actualModel,scene_number:sceneNumber,prompt,continuity_mode:continuityMode,reference_source:referenceSource,reference_object_key:referenceObjectKey,reference_strength:referenceStrength,character_reference_object_key:characterReferenceObjectKey,character_reference_source:referenceSource==="individual_character_reference"?"individual_character_reference":referenceObjectKey?"reused_existing_anchor":"scene_1_anchor",character_reference_id:selectedCharacterReferenceId,continuity_fallback_error:continuityFallback};
+        const output={object_key:objectKey,mime_type:mimeType,bytes:bytes.byteLength,content_sha256:contentHash,visual_direction_version:visualDirectionVersion,continuity_qc_profile:CONTINUITY_QC_PROFILE,continuity_fingerprint:continuityHash,image_profile:PORTRAIT_IMAGE_PROFILE,width:dimensions.width,height:dimensions.height,camera_hint:shotHint,character_ids:sceneCharacters.map(c=>c.id).filter(Boolean),character_dna_version:CHARACTER_DNA_VERSION,equipment_continuity_version:EQUIPMENT_CONTINUITY_VERSION,world_continuity_version:WORLD_CONTINUITY_VERSION,location_id:scene.location_id||null,character_equipment:Object.fromEntries(sceneCharacters.map(c=>[c.id,normalizeEquipmentState(scene?.character_equipment?.[c.id],c)])),cast_conditioning:sceneCharacters.length>1?(inputs.length>1?"multi_individual_reference":groupReference&&labels[0]==="previous scene"?"matched_group_reference":"balanced_text_cast"):sceneCharacters.length===1?(selectedCharacterReferenceId&&continuityMode==="image-to-image"?"individual_reference":"single_cast_prompt"):"no_named_cast",group_reference_verified:Boolean(groupReference&&inputs.length===1&&labels[0]==="previous scene"&&continuityMode==="image-to-image"),individual_reference_count:inputs.length&&labels[0]!=="previous scene"?inputs.length:0,provider:"cloudflare-workers-ai",model:actualModel,scene_number:sceneNumber,prompt,continuity_mode:continuityMode,reference_source:referenceSource,reference_object_key:referenceObjectKey,reference_strength:referenceStrength,character_reference_object_key:characterReferenceObjectKey,character_reference_source:referenceSource==="individual_character_reference"?"individual_character_reference":referenceObjectKey?"reused_existing_anchor":"scene_1_anchor",character_reference_id:selectedCharacterReferenceId,continuity_fallback_error:continuityFallback};
         await env.DB.prepare("UPDATE generations SET status='completed',output_json=?,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(JSON.stringify(output),generationId,user.id).run();
         return json({ok:true,generation_id:generationId,visual:{generation_id:generationId,...output}},201);      }catch(error){
         await env.DB.prepare("UPDATE generations SET status='failed',error_message=?,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(String(error.message||error).slice(0,500),generationId,user.id).run();
