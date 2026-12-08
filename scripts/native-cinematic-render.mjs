@@ -11,7 +11,9 @@ import {planSceneGrades,gradingFilter} from './scene-grading.mjs';
 
 import {atmospherePlan,atmosphereFilter} from './scene-atmosphere.mjs';
 
-export const RENDER_PROFILE = 'native-cinematic-v12';
+import {planTransitions,transitionGraph} from './scene-transitions.mjs';
+
+export const RENDER_PROFILE = 'native-cinematic-v13';
 // Resolve a bounded camera vocabulary from the storyboard, never raw filter text.
 export function sceneDirection(scene,index){
  const hint=String(scene?.camera_direction||'').toLowerCase().trim();
@@ -141,6 +143,7 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
   if(!voiceMeta.streams?.some(s=>s.codec_type==='audio'))throw Error('Voice asset has no audio stream');
   const aligned=speechAlignedWeights(scenes,cues,seconds);
   const frames=allocateSceneFrames(aligned||scenes.map(s=>Number(s.weight)),seconds,fps);
+  const transitions=planTransitions(scenes,frames,fps);
   const work=await mkdtemp(join(tmpdir(),'faceless-native-'));
   try{
     const list=[];
@@ -155,11 +158,9 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
       const effect=atmosphereFilter(ambient);
       if(effect)filter+=','+effect;
       atmosphereReport.push({scene:i+1,mood:ambient.mood,particles:ambient.particles.length});
-      const fade=transitionFrames(frames[i],fps);
-      // Short dips only when explicitly requested; cuts remain the default.
-      // Both halves fit inside allocated frames, preserving the audio timeline.
-      if(fade>0&&i>0&&sceneDirection(scenes[i-1],i-1).transition==='dip')filter+=',fade=t=in:s=0:n='+fade;
-      if(fade>0&&i<scenes.length-1&&direction.transition==='dip')filter+=',fade=t=out:s='+(frames[i]-fade-1)+':n='+fade;
+      const incoming=transitions[i-1],outgoing=transitions[i];
+      if(incoming?.kind==='dip')filter+=',fade=t=in:s=0:n='+incoming.frames;
+      if(outgoing?.kind==='dip')filter+=',fade=t=out:s='+(frames[i]-outgoing.frames-1)+':n='+outgoing.frames;
       const args=['-threads','1','-loop','1','-framerate',String(fps)];
       args.push('-i',image);
       if(foregrounds[i]){
@@ -174,7 +175,14 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
       }
       args.push('-frames:v',String(frames[i]),'-an','-c:v','libx264','-threads','2','-preset','fast','-crf','19','-pix_fmt','yuv420p','-r',String(fps),segment);
       ffmpeg(args,work);
-      list.push("file '"+segment+"'");
+      let edited=segment;
+      if(incoming&&['dissolve','reveal'].includes(incoming.kind)){
+        const previous='scene-'+String(i-1).padStart(3,'0')+'.mp4';
+        edited='transition-'+String(i).padStart(3,'0')+'.mp4';
+        const graph=transitionGraph({...incoming,previousFrames:frames[i-1],currentFrames:frames[i],fps});
+        ffmpeg(['-i',previous,'-i',segment,'-filter_complex_threads','1','-filter_complex',graph,'-map','[v]','-frames:v',String(frames[i]),'-an','-c:v','libx264','-threads','2','-preset','fast','-crf','19','-pix_fmt','yuv420p','-r',String(fps),edited],work);
+      }
+      list.push("file '"+edited+"'");
     }
     await writeFile(join(work,'scenes.txt'),list.join('\n')+'\n');
     const args=['-f','concat','-safe','0','-i','scenes.txt','-i',voice,'-map','0:v:0','-map','1:a:0'];
@@ -188,6 +196,6 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
     const rendered=probe(output),v=rendered.streams?.find(s=>s.codec_type==='video'),a=rendered.streams?.find(s=>s.codec_type==='audio');
     if(!v||!a||v.width!==width||v.height!==height||v.codec_name!=='h264'||Math.abs(Number(rendered.format.duration)-seconds)>.15)throw Error('Native render validation failed');
     ffmpeg(['-xerror','-i',output,'-f','null','-'],work);
-    return {profile:RENDER_PROFILE,width,height,fps,grading:{profile:'coherent-color-v1',moods:grades.map(g=>g.mood)},atmosphere:{profile:'restrained-atmosphere-v1',scenes:atmosphereReport},depth:{layered_scenes:depthReport.length,flat_scenes:scenes.length-depthReport.length,details:depthReport},similarity,scene_timing:aligned?'verified-word-timestamps':'weighted-estimate',audio_mastering:{target_lufs:-16,true_peak_target_db:-1.5},frames:frames.reduce((a,b)=>a+b,0),duration:Number(rendered.format.duration),bytes:(await stat(output)).size};
+    return {profile:RENDER_PROFILE,width,height,fps,grading:{profile:'coherent-color-v1',moods:grades.map(g=>g.mood)},atmosphere:{profile:'restrained-atmosphere-v1',scenes:atmosphereReport},transitions:{profile:'frame-preserving-v1',boundaries:transitions},depth:{layered_scenes:depthReport.length,flat_scenes:scenes.length-depthReport.length,details:depthReport},similarity,scene_timing:aligned?'verified-word-timestamps':'weighted-estimate',audio_mastering:{target_lufs:-16,true_peak_target_db:-1.5},frames:frames.reduce((a,b)=>a+b,0),duration:Number(rendered.format.duration),bytes:(await stat(output)).size};
   }finally{await rm(work,{recursive:true,force:true});}
 }
