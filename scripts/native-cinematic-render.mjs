@@ -9,7 +9,9 @@ import {parallaxGraph,validateForeground} from './scene-parallax.mjs';
 
 import {planSceneGrades,gradingFilter} from './scene-grading.mjs';
 
-export const RENDER_PROFILE = 'native-cinematic-v11';
+import {atmospherePlan,atmosphereFilter} from './scene-atmosphere.mjs';
+
+export const RENDER_PROFILE = 'native-cinematic-v12';
 // Resolve a bounded camera vocabulary from the storyboard, never raw filter text.
 export function sceneDirection(scene,index){
  const hint=String(scene?.camera_direction||'').toLowerCase().trim();
@@ -122,7 +124,7 @@ function probe(path){
 function ffmpeg(args,cwd){
   execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-nostdin','-y',...args],{cwd,timeout:180000,maxBuffer:2*1024*1024,stdio:['ignore','pipe','pipe']});
 }
-export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=720,fps=30,motion='cinematic',style='anime'}){
+export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=720,fps=30,motion='cinematic',style='anime',atmosphere=true}){
   if(!Array.isArray(scenes)||!scenes.length||scenes.length>20)throw Error('Invalid scenes');
   if(![480,720,1080].includes(quality)||![24,30].includes(fps))throw Error('Unsupported render profile');
   const width=quality,height=quality===480?854:quality===720?1280:1920;
@@ -131,6 +133,7 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
   const foregrounds=scenes.map(s=>s.foregroundPath?resolve(s.foregroundPath):null);
   if(output===voice||images.includes(output)||foregrounds.includes(output))throw Error('Output must not overwrite input assets');
   const depthReport=[];
+  const atmosphereReport=[];
   const grades=planSceneGrades(scenes,style);
   const similarity=inspectSceneSimilarity(images);
   const voiceMeta=probe(voice);
@@ -148,6 +151,10 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
       const direction=sceneDirection(scenes[i],i);
       const sceneMode=sceneMotion(scenes[i],frames[i],fps,motion);
       let filter=gradingFilter(grades[i]);
+      const ambient=atmospherePlan({scene:scenes[i],index:i,width,height,fps,frames:frames[i],enabled:atmosphere===true&&motion!=='off'});
+      const effect=atmosphereFilter(ambient);
+      if(effect)filter+=','+effect;
+      atmosphereReport.push({scene:i+1,mood:ambient.mood,particles:ambient.particles.length});
       const fade=transitionFrames(frames[i],fps);
       // Short dips only when explicitly requested; cuts remain the default.
       // Both halves fit inside allocated frames, preserving the audio timeline.
@@ -181,6 +188,6 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
     const rendered=probe(output),v=rendered.streams?.find(s=>s.codec_type==='video'),a=rendered.streams?.find(s=>s.codec_type==='audio');
     if(!v||!a||v.width!==width||v.height!==height||v.codec_name!=='h264'||Math.abs(Number(rendered.format.duration)-seconds)>.15)throw Error('Native render validation failed');
     ffmpeg(['-xerror','-i',output,'-f','null','-'],work);
-    return {profile:RENDER_PROFILE,width,height,fps,grading:{profile:'coherent-color-v1',moods:grades.map(g=>g.mood)},depth:{layered_scenes:depthReport.length,flat_scenes:scenes.length-depthReport.length,details:depthReport},similarity,scene_timing:aligned?'verified-word-timestamps':'weighted-estimate',audio_mastering:{target_lufs:-16,true_peak_target_db:-1.5},frames:frames.reduce((a,b)=>a+b,0),duration:Number(rendered.format.duration),bytes:(await stat(output)).size};
+    return {profile:RENDER_PROFILE,width,height,fps,grading:{profile:'coherent-color-v1',moods:grades.map(g=>g.mood)},atmosphere:{profile:'restrained-atmosphere-v1',scenes:atmosphereReport},depth:{layered_scenes:depthReport.length,flat_scenes:scenes.length-depthReport.length,details:depthReport},similarity,scene_timing:aligned?'verified-word-timestamps':'weighted-estimate',audio_mastering:{target_lufs:-16,true_peak_target_db:-1.5},frames:frames.reduce((a,b)=>a+b,0),duration:Number(rendered.format.duration),bytes:(await stat(output)).size};
   }finally{await rm(work,{recursive:true,force:true});}
 }
