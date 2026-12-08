@@ -14,12 +14,33 @@ test('scene frames cover exact total without gaps or rounding drift',()=>{
   }
   assert.throws(()=>allocateSceneFrames([1,0],5));
 });
-test('camera path oversamples and renders exactly the allotted frames',()=>{
+test('camera path uses continuous cubic transforms',()=>{
   const filter=cameraFilter(720,1280,30,90,0);
-  assert.match(filter,/scale=2880:5120/);
-  assert.match(filter,/format=yuv444p,zoompan/);
-  assert.match(filter,/:d=90:s=720x1280:fps=30/);
-  assert.ok(!cameraFilter(720,1280,30,90,0,'off').includes('zoompan'));
+  assert.match(filter,/scale=720:1280/);
+  assert.match(filter,/format=yuv444p,perspective/);
+  assert.match(filter,/sense=source:eval=frame:interpolation=cubic/);
+  assert.ok(!filter.includes('zoompan'));
+  assert.ok(!cameraFilter(720,1280,30,90,0,'off').includes('perspective'));
+});
+test('fractional tracking is monotonic without large per-frame jumps',{timeout:90000},()=>{
+  const w=480,h=854,frames=48;
+  const filter="drawbox=x=220:y=400:w=40:h=40:color=white:t=fill,"+cameraFilter(w,h,24,frames,0,'cinematic','track-left')+",format=gray";
+  const raw=execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','color=black:s='+w+'x'+h+':r=24','-vf',filter,'-filter_threads','1','-frames:v',String(frames),'-threads','1','-f','rawvideo','-pix_fmt','gray','pipe:1'],{timeout:80000,maxBuffer:32*1024*1024});
+  assert.equal(raw.length,w*h*frames);
+  const centers=[];
+  for(let n=0;n<frames;n++){
+    let sum=0,moment=0;
+    for(let y=350;y<480;y++)for(let x=160;x<320;x++){
+      const v=raw[n*w*h+y*w+x];
+      sum+=v;moment+=v*x;
+    }
+    assert.ok(sum>10000);
+    centers.push(moment/sum);
+  }
+  const steps=centers.slice(1).map((x,i)=>x-centers[i]);
+  assert.ok(centers.at(-1)-centers[0]>3,'camera actually moved');
+  assert.ok(steps.every(d=>d>=-.15&&d<1.5),'no backward or large positional jumps: '+JSON.stringify(steps));
+  assert.ok(steps.some(d=>d>.02&&d<.8),'subpixel movement present');
 });
 test('caption timing clamps to audio and neutralizes ASS overrides',()=>{
   const ass=buildCaptionAss([{start:-1,end:3,text:'Hello {\\pos(0,0)} world'}],2,480,854);
@@ -50,7 +71,7 @@ test('storyboard selects bounded camera direction and explicit dip',()=>{
  assert.deepEqual(sceneDirection({visual_prompt:'Wide shot of the city',transition:'fade to black'},0),{shot:'pull',transition:'dip'});
  assert.equal(sceneDirection({camera_direction:'hold',visual_prompt:'close-up'},0).shot,'hold');
  assert.equal(sceneDirection({camera_direction:'untrusted filter',transition:'unsafe filter'},1).transition,'cut');
- assert.ok(!cameraFilter(720,1280,30,90,0,'cinematic','hold').includes('zoompan'));
+ assert.ok(!cameraFilter(720,1280,30,90,0,'cinematic','hold').includes('perspective'));
 });
 test('transition duration preserves short scenes',()=>{
  assert.equal(transitionFrames(1,30),0);
