@@ -1,6 +1,6 @@
 import {execFileSync} from 'node:child_process';
 
-export const VISUAL_QC_PROFILE='visual-temporal-v1';
+export const VISUAL_QC_PROFILE='visual-temporal-v2';
 const W=54,H=96,PIXELS=W*H;
 export function inspectCadence(timestamps,fps,duration){
  if(![24,30].includes(fps)||!Number.isFinite(duration)||duration<1||!Array.isArray(timestamps)||timestamps.length<2||timestamps.length>181*30+4||timestamps.some(t=>!Number.isFinite(t)))throw Error('Invalid decoded timestamps');
@@ -27,7 +27,9 @@ function displacement(a,b){
   const i=y*W+x;texture+=Math.abs(a[i]-a[i+1])+Math.abs(a[i]-a[i+W]);
   zero+=Math.abs(a[i]-b[i]);count++;
  }
- if(texture/count<8||zero/count<2.5||zero/count>48)return null;
+ if(texture/count<8||zero/count>48)return null;
+ // Distinguish a short, reliably stationary hold from a cut or an uncertain match.
+ if(zero/count<2.5)return {dx:0,dy:0,stationary:true};
  let best=null,runner=Infinity;
  for(let dy=-3;dy<=3;dy++)for(let dx=-3;dx<=3;dx++){
   let cost=0;
@@ -40,7 +42,7 @@ function displacement(a,b){
 }
 export function inspectVisualSamples(raw,{fps}){
  if(!(raw instanceof Uint8Array)||raw.length%PIXELS||!raw.length||![24,30].includes(fps)||raw.length>PIXELS*(181*30+4))throw Error('Invalid visual sample buffer');
- const frames=raw.length/PIXELS;let dark=0,bright=0,darkRun=0,brightRun=0,maxDark=0,maxBright=0,reversals=0,run=0,maxRun=0,previous=null,tracked=0;
+ const frames=raw.length/PIXELS;let dark=0,bright=0,darkRun=0,brightRun=0,maxDark=0,maxBright=0,reversals=0,run=0,maxRun=0,previous=null,tracked=0,stationaryGap=0,bridgedReversals=0;
  for(let i=0;i<frames;i++){
   const frame=raw.subarray(i*PIXELS,(i+1)*PIXELS),e=exposure(frame);
   darkRun=e.dark?darkRun+1:0;brightRun=e.bright?brightRun+1:0;
@@ -48,17 +50,25 @@ export function inspectVisualSamples(raw,{fps}){
   maxDark=Math.max(maxDark,darkRun);maxBright=Math.max(maxBright,brightRun);
   if(i===0)continue;
   const vector=displacement(raw.subarray((i-1)*PIXELS,i*PIXELS),frame);
-  if(vector)tracked++;
-  const reverse=vector&&previous&&vector.dx*previous.dx+vector.dy*previous.dy<0;
-  if(reverse){reversals++;run++;maxRun=Math.max(maxRun,run);}else run=0;
-  previous=vector;
+  // Quantized or stepwise camera movement can alternate a move with 1–2 held
+  // frames. Bridge only reliably static pairs; never bridge an uncertain cut.
+  if(vector?.stationary){
+   stationaryGap++;
+   if(stationaryGap>2){previous=null;run=0;}
+   continue;
+  }
+  if(!vector){previous=null;stationaryGap=0;run=0;continue;}
+  tracked++;
+  const reverse=previous&&vector.dx*previous.dx+vector.dy*previous.dy<0;
+  if(reverse){reversals++;run++;if(stationaryGap>0)bridgedReversals++;maxRun=Math.max(maxRun,run);}else run=0;
+  previous=vector;stationaryGap=0;
  }
  const ratio=n=>Number((n/frames).toFixed(4));
  const warnings=[];
  if(maxDark>=fps*2)warnings.push('SUSTAINED_LOW_EXPOSURE');
  if(maxBright>=fps*2)warnings.push('SUSTAINED_HIGH_EXPOSURE');
  if(maxRun>=4||reversals>=Math.max(8,Math.ceil(frames*.035)))warnings.push('POSSIBLE_CAMERA_JITTER');
- return {profile:VISUAL_QC_PROFILE,frames,analysis_resolution:[W,H],dark_ratio:ratio(dark),bright_ratio:ratio(bright),longest_dark_seconds:maxDark/fps,longest_bright_seconds:maxBright/fps,reliable_motion_pairs:tracked,motion_reversals:reversals,longest_reversal_run:maxRun,warnings};
+ return {profile:VISUAL_QC_PROFILE,frames,analysis_resolution:[W,H],dark_ratio:ratio(dark),bright_ratio:ratio(bright),longest_dark_seconds:maxDark/fps,longest_bright_seconds:maxBright/fps,reliable_motion_pairs:tracked,motion_reversals:reversals,bridged_motion_reversals:bridgedReversals,longest_reversal_run:maxRun,warnings};
 }
 export function inspectVisualTemporal(path,{fps,duration}){
  const json=JSON.parse(execFileSync('ffprobe',['-v','error','-select_streams','v:0','-show_frames','-show_entries','frame=best_effort_timestamp_time','-of','json',path],{encoding:'utf8',timeout:60000,maxBuffer:4*1024*1024}));
