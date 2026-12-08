@@ -42,3 +42,24 @@ test('exposure checks warn only on sustained near-dark or near-white content',()
  raw.fill(249);assert.ok(inspectVisualSamples(raw,{fps}).warnings.includes('SUSTAINED_HIGH_EXPOSURE'));
  raw.fill(90);assert.deepEqual(inspectVisualSamples(raw,{fps}).warnings,[]);
 });
+
+test('stop-and-go camera jitter is detected across short stationary holds',()=>{
+ const shifts=Array.from({length:60},(_,i)=>Math.floor(i/2)%2*2);
+ const visual=inspectVisualSamples(synthetic(shifts),{fps});
+ assert.ok(visual.bridged_motion_reversals>=8,JSON.stringify(visual));
+ assert.ok(visual.longest_reversal_run>=6);
+ assert.ok(visual.warnings.includes('POSSIBLE_CAMERA_JITTER'));
+});
+test('monotonic movement with short pauses remains clean',()=>{
+ const shifts=Array.from({length:60},(_,i)=>Math.floor(i/3));
+ const visual=inspectVisualSamples(synthetic(shifts),{fps});
+ assert.equal(visual.motion_reversals,0);
+ assert.equal(visual.bridged_motion_reversals,0);
+ assert.ok(!visual.warnings.includes('POSSIBLE_CAMERA_JITTER'));
+});
+test('long stationary holds reset the motion sequence',()=>{
+ const shifts=Array.from({length:60},(_,i)=>Math.floor(i/6)%2*2);
+ const visual=inspectVisualSamples(synthetic(shifts),{fps});
+ assert.equal(visual.bridged_motion_reversals,0);
+ assert.equal(visual.longest_reversal_run,0);
+});
