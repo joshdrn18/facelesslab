@@ -1,8 +1,8 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 
-import {inspectVisualTemporal} from './visual-temporal-qc.mjs';
+import {inspectCadence,inspectVisualSamples} from './visual-temporal-qc.mjs';
 
-export const QUALITY_PROFILE='media-qc-v2';
+export const QUALITY_PROFILE='media-qc-v3';
 const thresholds=Object.freeze({blackMinSeconds:.6,silenceMinSeconds:1.5,freezeMinSeconds:2.5,blackPixelThreshold:.10,blackRatio:.98,silenceDb:-45,blackFailRatio:.25,silenceFailRatio:.40});
 function number(value){const n=Number(value);return Number.isFinite(n)?n:null;}
 function normalizeIntervals(ranges,duration){
@@ -68,9 +68,17 @@ export function inspectMedia(path,{width=720,height=1280,fps=30}={}){
  if(duration===null||duration<1||duration>181)throw Error('Media QC: invalid duration');
  if(!video||!audio)return evaluateMediaQuality({duration,video,audio,format:data.format,scan:null,expected:{width,height,fps}});
  const filters='blackdetect=d='+thresholds.blackMinSeconds+':pic_th='+thresholds.blackRatio+':pix_th='+thresholds.blackPixelThreshold+',freezedetect=n=-60dB:d='+thresholds.freezeMinSeconds;
- const result=spawnSync('ffmpeg',['-hide_banner','-nostdin','-loglevel','info','-nostats','-xerror','-i',path,'-map','0:v:0','-map','0:a:0','-filter_threads','1','-vf',filters,'-af','silencedetect=n='+thresholds.silenceDb+'dB:d='+thresholds.silenceMinSeconds,'-f','null','-'],{encoding:'utf8',timeout:180000,maxBuffer:4*1024*1024,stdio:['ignore','ignore','pipe']});
+ const started=performance.now();
+ // Single decode: full-resolution black/freeze detection, frame timestamps,
+ // low-resolution visual samples and audio silence detection in one process.
+ const result=spawnSync('ffmpeg',['-hide_banner','-nostdin','-loglevel','info','-nostats','-xerror','-i',path,'-filter_threads','1','-map','0:v:0','-an','-vf',filters+',scale=54:96:flags=area,format=gray,showinfo','-fps_mode','passthrough','-threads','1','-f','rawvideo','-pix_fmt','gray','pipe:1','-map','0:a:0','-vn','-af','silencedetect=n='+thresholds.silenceDb+'dB:d='+thresholds.silenceMinSeconds,'-f','null','-'],{timeout:180000,maxBuffer:32*1024*1024,stdio:['ignore','pipe','pipe']});
  if(result.error||result.status!==0)throw Error('Media QC: full decode or signal scan failed');
- const scan=inspectScanLog(result.stderr,duration);
- const temporal=inspectVisualTemporal(path,{fps,duration});
+ const log=result.stderr.toString('utf8');
+ const scan=inspectScanLog(log,duration);
+ const timestamps=[...log.matchAll(/\[Parsed_showinfo_[^\]]+\][^\n]*\bn:\s*\d+\s+pts:\s*-?\d+\s+pts_time:\s*(-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)/gi)].map(m=>Number(m[1]));
+ const cadence=inspectCadence(timestamps,fps,duration);
+ const visual=inspectVisualSamples(result.stdout,{fps});
+ if(visual.frames!==cadence.frames)throw Error('Visual analysis frame count mismatch');
+ const temporal={cadence,visual,scan_passes:1,scan_elapsed_ms:Math.round(performance.now()-started)};
  return evaluateMediaQuality({duration,video,audio,format:data.format,scan,expected:{width,height,fps},temporal});
 }
