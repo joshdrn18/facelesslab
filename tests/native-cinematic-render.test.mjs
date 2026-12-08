@@ -4,6 +4,7 @@ import { mkdtemp,rm,stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { planSoundDesign,synthesizeSoundWav } from '../scripts/sound-design.mjs';
 import { allocateSceneFrames,cameraFilter,buildCaptionAss,renderCinematic,sceneDirection,transitionFrames,AUDIO_MASTER_FILTER,sceneMotion,sceneGrade } from '../scripts/native-cinematic-render.mjs';
 
 test('scene frames cover exact total without gaps or rounding drift',()=>{
@@ -57,7 +58,10 @@ test('native FFmpeg produces a decodable portrait MP4 with audio and captions', 
     });
     const voice=join(dir,'voice.wav'),out=join(dir,'result.mp4');
     execFileSync('ffmpeg',['-v','error','-y','-f','lavfi','-i','sine=frequency=440:duration=2',voice]);
-    const result=await renderCinematic({scenes:images.map((imagePath,i)=>({imagePath,weight:1,camera_direction:i===0?'hold':'pull',transition:i===0?'fade to black':'cut'})),voicePath:voice,cues:[{start:0,end:1,text:'First scene'},{start:1,end:2,text:'Second scene'}],outputPath:out,quality:480,fps:24});
+    const result=await renderCinematic({scenes:images.map((imagePath,i)=>({imagePath,weight:i===0?3:1,visual_prompt:i===0?'A thunderclap':'Quiet sky',camera_direction:i===0?'hold':'pull',transition:i===0?'fade to black':'cut'})),voicePath:voice,cues:[{start:0,end:1,text:'First scene'},{start:1,end:2,text:'Second scene'}],outputPath:out,quality:480,fps:24,soundDesign:true});
+    assert.equal(result.sound_design.mixed,true);
+    assert.equal(result.sound_design.ducking,'speech-sidechain');
+    assert.equal(result.sound_design.events.length,1);
     assert.equal(result.frames,48);
     assert.equal(result.width,480);
     assert.equal(result.height,854);
@@ -94,4 +98,20 @@ test('camera pacing changes motion strength without changing scene length',()=>{
 test('caption emphasis uses internal ASS tags without trusting external markup',()=>{
  const ass=buildCaptionAss([{start:0,end:1,text:'The hidden station'}],1,720,1280);
  assert.ok(ass.includes(String.raw`{\c&H00D7FF&}hidden{\c&HFFFFFF&}`));
+});
+
+test('procedural sound effects are deterministic, bounded and silent outside planned events',()=>{
+ const plan=planSoundDesign([{visual_prompt:'A thunderclap'},{visual_prompt:'Quiet hall'},{visual_prompt:'Howling wind'}],[60,60,90],30);
+ assert.equal(plan.events.length,2);
+ assert.equal(plan.events[1].start,4.15);
+ const a=synthesizeSoundWav(plan),b=synthesizeSoundWav(plan),view=new DataView(a.buffer);
+ assert.deepEqual(a,b);
+ assert.equal(view.getUint32(24,true),48000);
+ assert.equal(view.getUint32(40,true),a.length-44);
+ let peak=0;
+ for(let i=44;i<a.length;i+=2)peak=Math.max(peak,Math.abs(view.getInt16(i,true)));
+ assert.ok(peak>0&&peak<=2622);
+ assert.equal(view.getInt16(44,true),0);
+ assert.equal(view.getInt16(44+48000*3*2,true),0);
+ assert.deepEqual(planSoundDesign([{visual_prompt:'Quiet hall'}],[60],30).events,[]);
 });
