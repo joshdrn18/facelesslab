@@ -5,7 +5,9 @@ import { join, resolve } from 'node:path';
 import { inspectSceneSimilarity } from './scene-similarity.mjs';
 import { validatedCueWords,speechAlignedWeights } from './speech-timeline.mjs';
 
-export const RENDER_PROFILE = 'native-cinematic-v9';
+import {parallaxGraph,validateForeground} from './scene-parallax.mjs';
+
+export const RENDER_PROFILE = 'native-cinematic-v10';
 // Resolve a bounded camera vocabulary from the storyboard, never raw filter text.
 export function sceneDirection(scene,index){
  const hint=String(scene?.camera_direction||'').toLowerCase().trim();
@@ -124,7 +126,9 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
   const width=quality,height=quality===480?854:quality===720?1280:1920;
   const voice=resolve(voicePath),output=resolve(outputPath);
   const images=scenes.map(s=>resolve(s.imagePath));
-  if(output===voice||images.includes(output))throw Error('Output must not overwrite input assets');
+  const foregrounds=scenes.map(s=>s.foregroundPath?resolve(s.foregroundPath):null);
+  if(output===voice||images.includes(output)||foregrounds.includes(output))throw Error('Output must not overwrite input assets');
+  const depthReport=[];
   const similarity=inspectSceneSimilarity(images);
   const voiceMeta=probe(voice);
   const seconds=Number(voiceMeta.format?.duration);
@@ -139,14 +143,26 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
       if((await stat(image)).size<=0)throw Error('Empty scene image '+(i+1));
       const segment='scene-'+String(i).padStart(3,'0')+'.mp4';
       const direction=sceneDirection(scenes[i],i);
-      let filter=cameraFilter(width,height,fps,frames[i],i,sceneMotion(scenes[i],frames[i],fps,motion),direction.shot)+','+sceneGrade(style);
+      const sceneMode=sceneMotion(scenes[i],frames[i],fps,motion);
+      let filter=sceneGrade(style);
       const fade=transitionFrames(frames[i],fps);
       // Short dips only when explicitly requested; cuts remain the default.
       // Both halves fit inside allocated frames, preserving the audio timeline.
       if(fade>0&&i>0&&sceneDirection(scenes[i-1],i-1).transition==='dip')filter+=',fade=t=in:s=0:n='+fade;
       if(fade>0&&i<scenes.length-1&&direction.transition==='dip')filter+=',fade=t=out:s='+(frames[i]-fade-1)+':n='+fade;
       const args=['-threads','1','-loop','1','-framerate',String(fps)];
-      args.push('-i',image,'-vf',filter,'-filter_threads','1','-frames:v',String(frames[i]),'-an','-c:v','libx264','-threads','2','-preset','fast','-crf','19','-pix_fmt','yuv420p','-r',String(fps),segment);
+      args.push('-i',image);
+      if(foregrounds[i]){
+        if(foregrounds[i]===image||scenes[i].layeredBackground!==true)throw Error('Parallax requires independent clean background and foreground assets');
+        const alpha=validateForeground(foregrounds[i],width,height);
+        const shot=direction.shot==='hold'?'hold':direction.shot==='track-right'?'track-right':direction.shot==='track-left'?'track-left':i%2?'track-right':'track-left';
+        const graph=parallaxGraph({width,height,fps,frames:frames[i],mode:sceneMode,direction:shot});
+        args.push('-loop','1','-framerate',String(fps),'-i',foregrounds[i],'-filter_complex_threads','1','-filter_complex',graph+','+filter+'[v]','-map','[v]');
+        depthReport.push({scene:i+1,mode:'two-plane',...alpha});
+      }else{
+        args.push('-vf',cameraFilter(width,height,fps,frames[i],i,sceneMode,direction.shot)+','+filter,'-filter_threads','1');
+      }
+      args.push('-frames:v',String(frames[i]),'-an','-c:v','libx264','-threads','2','-preset','fast','-crf','19','-pix_fmt','yuv420p','-r',String(fps),segment);
       ffmpeg(args,work);
       list.push("file '"+segment+"'");
     }
@@ -162,6 +178,6 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
     const rendered=probe(output),v=rendered.streams?.find(s=>s.codec_type==='video'),a=rendered.streams?.find(s=>s.codec_type==='audio');
     if(!v||!a||v.width!==width||v.height!==height||v.codec_name!=='h264'||Math.abs(Number(rendered.format.duration)-seconds)>.15)throw Error('Native render validation failed');
     ffmpeg(['-xerror','-i',output,'-f','null','-'],work);
-    return {profile:RENDER_PROFILE,width,height,fps,similarity,scene_timing:aligned?'verified-word-timestamps':'weighted-estimate',audio_mastering:{target_lufs:-16,true_peak_target_db:-1.5},frames:frames.reduce((a,b)=>a+b,0),duration:Number(rendered.format.duration),bytes:(await stat(output)).size};
+    return {profile:RENDER_PROFILE,width,height,fps,depth:{layered_scenes:depthReport.length,flat_scenes:scenes.length-depthReport.length,details:depthReport},similarity,scene_timing:aligned?'verified-word-timestamps':'weighted-estimate',audio_mastering:{target_lufs:-16,true_peak_target_db:-1.5},frames:frames.reduce((a,b)=>a+b,0),duration:Number(rendered.format.duration),bytes:(await stat(output)).size};
   }finally{await rm(work,{recursive:true,force:true});}
 }
