@@ -1,0 +1,43 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {atmosphereMood,atmospherePlan,atmosphereFilter} from '../scripts/scene-atmosphere.mjs';
+const args={scene:{visual_prompt:'floating dust in abandoned ruins'},index:0,width:480,height:854,fps:24,frames:96};
+test('atmosphere is opt-in by scene context, deterministic and disabled for short shots',()=>{
+ assert.equal(atmosphereMood({visual_prompt:'clear afternoon'}),'none');
+ assert.equal(atmosphereMood({visual_prompt:'falling snow'}),'snow');
+ assert.equal(atmosphereMood({atmosphere:'none',visual_prompt:'embers'}),'none');
+ assert.equal(atmosphereMood({atmosphere:'unsafe filter',visual_prompt:'firelight'}),'embers');
+ const a=atmospherePlan(args),b=atmospherePlan(args);
+ assert.deepEqual(a,b);assert.equal(a.mood,'dust');assert.equal(a.particles.length,9);
+ assert.equal(atmosphereFilter(atmospherePlan({...args,enabled:false})),'');
+ assert.equal(atmosphereFilter(atmospherePlan({...args,frames:24})),'');
+ assert.throws(()=>atmospherePlan({...args,index:30}));
+});
+test('particles stay in side regions with bounded opacity and preserve subtitle space',()=>{
+ for(const mood of ['dust','embers','snow','magic','mist']){
+  const p=atmospherePlan({...args,scene:{atmosphere:mood},frames:24*180});
+  for(const q of p.particles){
+   assert.ok(q.alpha>=0&&q.alpha<=.18);
+   assert.ok(Math.max(q.y0,q.y1)+q.size<=args.height*.72);
+   assert.ok((q.x0<args.width*.22&&q.x1<args.width*.22)||(q.x0>args.width*.78&&q.x1>args.width*.78));
+  }
+  assert.match(atmosphereFilter(p),/^drawtext=/);
+ }
+ const invalid=atmospherePlan(args);invalid.particles[0].alpha=1;
+ assert.throws(()=>atmosphereFilter(invalid));
+});
+test('actual FFmpeg produces moving atmospheric detail without changing lower subtitle region',()=>{
+ const plan=atmospherePlan({...args,scene:{atmosphere:'embers'}});
+ const vf=atmosphereFilter(plan)+',fps=1,format=gray';
+ const raw=execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','color=c=black:s=480x854:r=24:d=4','-vf',vf,'-filter_threads','1','-frames:v','3','-threads','1','-f','rawvideo','-pix_fmt','gray','pipe:1'],{timeout:30000,maxBuffer:2000000});
+ const bytes=480*854;assert.equal(raw.length,bytes*3);
+ const first=raw.subarray(0,bytes),last=raw.subarray(2*bytes,3*bytes);
+ let motion=0,lit=0;
+ for(let i=0;i<bytes;i++){
+  if(first[i]>5)lit++;
+  if(Math.abs(first[i]-last[i])>5)motion++;
+ }
+ assert.ok(lit>0,'overlay rendered');assert.ok(motion>0,'particles move');
+ for(let y=700;y<854;y++)for(let x=0;x<480;x++)assert.equal(first[y*480+x],last[y*480+x]);
+});
