@@ -112,11 +112,11 @@ test("rejects inconsistent R2 voice checkpoint without automatic inference", asy
   assert.deepEqual(c.counts(),{inferenceCalls:0,acks:1});
 });
 
-import {prepareNarration,voiceDirectionPlan,planEmotionDirection} from "../src/voice-direction.js";
+import {prepareNarration,voiceDirectionPlan,planEmotionDirection,buildPronunciationDictionary,applyPronunciationDictionary} from "../src/voice-direction.js";
 test("voice direction normalizes punctuation without changing narration words or decimal values",()=>{
  const p=prepareNarration("Dr. Kai’s pulse reached 98.5.  He stopped—then ran.\r\n“Go,” she said.");
  assert.equal(p.text,"Dr. Kai's pulse reached 98.5. He stopped, then ran.\n\"Go,\" she said.");
- assert.equal(p.profile,"voice-direction-v2");
+ assert.equal(p.profile,"voice-direction-v3");
  assert.equal(p.metrics.sentence_count,3);
  assert.ok(!p.warnings.includes("UNSUPPORTED_STAGE_DIRECTION"));
 });
@@ -150,4 +150,25 @@ test("sustained high intensity is flagged without modifying spoken narration",()
  assert.equal(p.text,raw);
  assert.ok(p.emotion_direction.warnings.includes("SUSTAINED_HIGH_INTENSITY_DIRECTION"));
  assert.equal(p.emotion_direction.scenes.length,5);
+});
+
+test("pronunciation dictionary retains established names and rejects unsupported entries",()=>{
+ const script={characters:[{name:"Kael"}],world_locations:[{name:"Aeloria"}],narration:"Kael uses Moon Blade in Aeloria.",pronunciation_dictionary:[{term:"Kael",spoken:"Kyle"},{term:"Aeloria",spoken:"ay loria"},{term:"Moon Blade",spoken:"moon blayd"},{term:"uses",spoken:"stops"},{term:"Kael",spoken:"<break/>"}]};
+ const dict=buildPronunciationDictionary(script,{pronunciation_dictionary:[{term:"Kael",spoken:"Kayl"}]});
+ assert.deepEqual(dict.entries,[{term:"Kael",spoken:"Kayl"},{term:"Aeloria",spoken:"ay loria"},{term:"Moon Blade",spoken:"moon blayd"}]);
+ assert.ok(dict.warnings.includes("PRONUNCIATION_HINT_RETAINED"));
+ assert.ok(dict.warnings.includes("PRONUNCIATION_HINT_REJECTED"));
+ const p=voiceDirectionPlan({...script,pronunciation_dictionary:dict.entries});
+ assert.equal(p.text,"Kayl uses moon blayd in ay loria.");
+ assert.equal(script.narration,"Kael uses Moon Blade in Aeloria.");
+ assert.equal(p.pronunciation.applied.length,3);
+});
+test("pronunciation replacements are case-sensitive, bounded, longest-first and nonrecursive",()=>{
+ const entries=[{term:"Kael",spoken:"Kayl"},{term:"Kael Prime",spoken:"Kayl prime"},{term:"Kayl",spoken:"Kyle"}];
+ const r=applyPronunciationDictionary("Kael Prime met Kael, kael and Kaelson.",entries);
+ assert.equal(r.text,"Kayl prime met Kayl, kael and Kaelson.");
+ const long="Kael ".repeat(399);
+ const capped=applyPronunciationDictionary(long,[{term:"Kael",spoken:"Kay el long"}]);
+ assert.equal(capped.text,long);
+ assert.ok(capped.report.warnings.includes("PRONUNCIATION_LENGTH_LIMIT"));
 });
