@@ -40,3 +40,24 @@ export function gradingFilter(grade){
  return 'eq=contrast='+n(grade.contrast)+':saturation='+n(grade.saturation)+':brightness='+n(grade.brightness)+':gamma='+n(grade.gamma)+
   ',colorbalance=rs='+n(grade.warmth*.28)+':bs='+n(-grade.warmth*.28)+':rm='+n(grade.warmth)+':bm='+n(-grade.warmth)+':rh='+n(grade.warmth*.45)+':bh='+n(-grade.warmth*.45)+':pl=1';
 }
+
+ // Analyze a tiny decoded source image, not the rendered video. Preserve deliberate
+ // night scenes, saturated illustration and high-key scenes; do not invent detail.
+export function measureSourceTone(raw){
+ if(!(raw instanceof Uint8Array)||raw.length<64||raw.length>65536)throw Error('Invalid source tone sample');
+ const hist=new Uint32Array(256);let sum=0;
+ for(const value of raw){hist[value]++;sum+=value;}
+ const percentile=p=>{let n=0;for(let i=0;i<256;i++){n+=hist[i];if(n>=Math.ceil(raw.length*p))return i;}return 255;};
+ return {mean:sum/raw.length,p10:percentile(.10),p90:percentile(.90)};
+}
+export function refineSourceGrade(grade,tone){
+ // Validate existing grade first, and refuse untrusted or unavailable statistics.
+ gradingFilter(grade);
+ if(!tone||![tone.mean,tone.p10,tone.p90].every(v=>Number.isFinite(v)&&v>=0&&v<=255)||tone.p10>tone.p90)return {grade:{...grade},adjustment:'unavailable'};
+ const span=tone.p90-tone.p10;
+ if(span<24)return {grade:{...grade},adjustment:'low-detail-preserved'};
+ const darkMood=['twilight','tension'].includes(grade.mood);
+ if(tone.mean<68&&tone.p90<145&&!darkMood)return {grade:{...grade,brightness:bounded(grade.brightness+.006,-.012,.012),gamma:bounded(grade.gamma+.01,1,1.035)},adjustment:'shadow-lift'};
+ if(tone.mean>190&&tone.p10>100)return {grade:{...grade,brightness:bounded(grade.brightness-.006,-.012,.012),contrast:bounded(grade.contrast-.008,1,1.06)},adjustment:'highlight-restraint'};
+ return {grade:{...grade},adjustment:'preserved'};
+}
