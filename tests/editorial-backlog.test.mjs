@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
-import { topicKey,topicSimilarity,inspectTopic,draftHooks,calendarInput } from '../src/index.js';
+import { topicKey,topicSimilarity,inspectTopic,draftHooks,editorialConcepts,calendarInput } from '../src/index.js';
 test('normalizes punctuation and detects recent exact duplicates',()=>{
  assert.equal(topicKey('  Awakening: Part 21! '),'awakening part 21');
  assert.equal(inspectTopic('Awakening: Part 21!', [{topic:'awakening part 21'}]).exact_duplicate,true);
@@ -38,4 +38,26 @@ test('SQLite enforces duplicate topic and planned slot isolation per owner',()=>
   assert.equal(Number(plan.run('3','b').changes),1);
   assert.equal(Number(plan.run('1','b').changes),0);
  }finally{db.close();}
+});
+
+test('editorial concepts distinguish distinct series episodes from exact duplicates',()=>{
+ const history=[{topic:'Awakening Part 21'},{topic:'Awakening Part 21'},{topic:'Awakening Part 20'}];
+ const x=editorialConcepts('Awakening Part 22','anime',history);
+ assert.equal(x.saturation.unique_topics,2);
+ assert.equal(x.saturation.distinct_serial_episodes,2);
+ assert.equal(x.saturation.exact_duplicates,0);
+ assert.equal(x.saturation.novelty_score,100);
+ assert.equal(x.concepts[0].kind,'continuation');
+ assert.match(x.concepts[0].requires,/approved previous episode/);
+ const duplicate=editorialConcepts('Awakening Part 21','anime',history);
+ assert.equal(duplicate.saturation.level,'duplicate');
+ assert.equal(duplicate.saturation.novelty_score,0);
+});
+test('editorial overlap is bounded and factual concept briefs require sources',()=>{
+ const x=editorialConcepts('Ancient concrete technology','storytelling',[{topic:'Ancient concrete technology methods'},{topic:'Ancient concrete technology materials'},{topic:'Ancient concrete technology history'}]);
+ assert.equal(x.saturation.level,'high_overlap');
+ assert.ok(x.saturation.novelty_score<100);
+ assert.ok(x.concepts.every(v=>v.requires==='verified factual sources'));
+ assert.equal(x.recommended_hook,x.concepts[0].hook);
+ assert.ok(x.concepts.every(v=>v.score>=0&&v.score<=100));
 });
