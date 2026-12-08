@@ -29,13 +29,15 @@ export function planComposition(scene,{sourceWidth,sourceHeight,width,height}){
  const focus=scene?.focal_point;
  const valid=focus&&typeof focus.x==='number'&&typeof focus.y==='number'&&Number.isFinite(focus.x)&&Number.isFinite(focus.y)&&focus.x>=0&&focus.x<=1&&focus.y>=0&&focus.y<=1;
  const clamp=n=>Math.max(.35,Math.min(.65,n));
- return {shot_size:size,fit,source_retained:Math.round(retained*1000)/1000,anchorX:valid?clamp(focus.x):.5,anchorY:valid?clamp(focus.y):.5,anchor_source:valid?'storyboard':'center',maxZoom:fit==='contain'?1:p.zoom,motionScale:p.speed,panScale:p.pan};
+ return {shot_size:size,fit,source_retained:Math.round(retained*1000)/1000,anchorX:valid?clamp(focus.x):.5,anchorY:valid?clamp(focus.y):.5,anchor_source:valid?'storyboard':'center',maxZoom:fit==='contain'?1.045:p.zoom,motionScale:p.speed,panScale:p.pan};
 }
-export function compositionFilter(width,height,composition){
+export function compositionFilter(width,height,composition,{motionSafe=false}={}){
  if(![480,720,1080].includes(width)||height!==({480:854,720:1280,1080:1920})[width]||!composition||!['cover','contain'].includes(composition.fit)||![composition.anchorX,composition.anchorY].every(n=>Number.isFinite(n)&&n>=.35&&n<=.65))throw Error('Invalid framing parameters');
  if(composition.fit==='contain'){
   // Single-input split graph: blurred color-matched margins instead of cropping faces.
-  return 'split=2[framebg][framefg];[framebg]scale='+width+':'+height+':force_original_aspect_ratio=increase:flags=bicubic,crop='+width+':'+height+',boxblur=12:2,eq=brightness=-0.045[frameback];[framefg]scale='+width+':'+height+':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos[framesubject];[frameback][framesubject]overlay=(W-w)/2:(H-h)/2:format=yuv444,setsar=1';
+  // A centered 92% inset leaves room for a bounded fractional camera transform.
+  const fw=motionSafe?Math.floor(width*.92/2)*2:width,fh=motionSafe?Math.floor(height*.92/2)*2:height;
+  return 'split=2[framebg][framefg];[framebg]scale='+width+':'+height+':force_original_aspect_ratio=increase:flags=bicubic,crop='+width+':'+height+',boxblur=12:2,eq=brightness=-0.045[frameback];[framefg]scale='+fw+':'+fh+':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos[framesubject];[frameback][framesubject]overlay=(W-w)/2:(H-h)/2:format=yuv444,setsar=1';
  }
  return 'scale='+width+':'+height+':force_original_aspect_ratio=increase:flags=lanczos,crop='+width+':'+height+':x=(in_w-out_w)*'+composition.anchorX+':y=(in_h-out_h)*'+composition.anchorY+',setsar=1';
 }
