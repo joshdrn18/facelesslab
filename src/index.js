@@ -921,6 +921,38 @@ function draftHooks(topic,style){
  "Contrast two documented outcomes related to "+subject+". Reveal the reason through evidence."
  ];
 }
+// Editorial suggestions are reviewable heuristics, not estimated audience performance.
+function editorialConcepts(topic,style,existing){
+ const subject=String(topic||"").trim().slice(0,160);
+ const serial=subject.match(/\b(?:part|episode|ep)\s*[-:#]?\s*(\d+)\b/i);
+ const base=topicKey(subject.replace(/\b(?:part|episode|ep)\s*[-:#]?\s*\d+\b/gi,""));
+ const history=new Map();
+ for(const row of (Array.isArray(existing)?existing:[]).slice(0,200)){
+  const prior=String(row?.topic||row?.title||"").trim().slice(0,200),key=topicKey(prior);
+  if(key&&!history.has(key))history.set(key,prior);
+ }
+ let exact=0,related=0,continuations=0,max=0;
+ for(const [key,prior] of history){
+  if(key===topicKey(subject)){exact++;continue;}
+  const episode=prior.match(/\b(?:part|episode|ep)\s*[-:#]?\s*(\d+)\b/i);
+  if(serial&&episode&&base&&base===topicKey(prior.replace(/\b(?:part|episode|ep)\s*[-:#]?\s*\d+\b/gi,""))&&Number(serial[1])!==Number(episode[1])){continuations++;continue;}
+  const overlap=topicSimilarity(subject,prior);max=Math.max(max,overlap);if(overlap>=.65)related++;
+ }
+ const novelty=exact?0:Math.max(0,Math.round(100-max*50-Math.min(30,related*8)));
+ const hooks=draftHooks(subject,style);
+ const choices=style==="anime"?[
+  {kind:"decision",hook:hooks[0],structure:"Show a costly choice, its consequence, and an earned payoff.",fit:serial?75:90},
+  {kind:"reversal",hook:hooks[1],structure:"Show a reversal, reveal its cause, and establish a new consequence.",fit:serial?85:85},
+  {kind:"continuation",hook:hooks[2],structure:"Continue only an approved cliffhanger; introduce a new consequence without repeating the last episode.",fit:serial?95:50}
+ ]:[
+  {kind:"verified-detail",hook:hooks[0],structure:"Verify the surprising detail, explain the context, then show why it matters.",fit:90},
+  {kind:"question",hook:hooks[1],structure:"Ask a clear question, provide sourced evidence, and answer it.",fit:85},
+  {kind:"contrast",hook:hooks[2],structure:"Compare documented outcomes with equivalent context and explain the difference.",fit:80}
+ ];
+ const concepts=choices.map(v=>({kind:v.kind,hook:v.hook,structure:v.structure,editorial_fit:v.fit,novelty_score:novelty,score:Math.round(v.fit*.6+novelty*.4),requires:style==="anime"?(v.kind==="continuation"?"approved previous episode and continuity review":"original script and character continuity"):"verified factual sources"})).sort((a,b)=>b.score-a.score);
+ return {profile:"editorial-concepts-v2",saturation:{source:"recent_own_backlog_and_projects",unique_topics:history.size,exact_duplicates:exact,related_topics:related,distinct_serial_episodes:continuations,level:exact?"duplicate":related>=3?"high_overlap":related?"some_overlap":"low_observed_overlap",novelty_score:novelty},concepts,recommended_hook:concepts[0].hook,note:"Lexical overlap in up to 200 recent own records, not market saturation. Ranking is editorial fit and observed overlap, not predicted virality. Series continuation requires approved story context. Factual claims require verification."};
+}
+
 function calendarInput(body,now=new Date()){
  const date=String(body?.date||""),slot=Number(body?.slot);
  if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||![12,20].includes(slot))return null;
@@ -2305,13 +2337,14 @@ async function handle(request, env) {
       const history=await env.DB.prepare("SELECT topic FROM projects WHERE user_id=? ORDER BY created_at DESC LIMIT 100").bind(user.id).all();
       const originality=inspectTopic(topic,[...(existing.results||[]),...(history.results||[])]);
       const hooks=draftHooks(topic,style);
-      if(body?.preview===true)return json({ok:true,originality,hooks});
+      const editorial=editorialConcepts(topic,style,[...(existing.results||[]),...(history.results||[])]);
+      if(body?.preview===true)return json({ok:true,originality,hooks,editorial});
       if(originality.exact_duplicate&&body?.acknowledge_duplicate!==true)return json({ok:false,error:"Topic already exists in recent history. Review before adding.",originality},409);
       const hook=String(body?.hook||hooks[0]).trim();
       if(!hook||hook.length>500)return json({ok:false,error:"Invalid hook brief."},400);
       const claim=await env.DB.prepare("INSERT INTO content_backlog(id,user_id,topic,topic_key,hook,style) SELECT ?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM content_backlog WHERE user_id=? AND status<>'archived')<100 ON CONFLICT(user_id,topic_key) DO NOTHING").bind(crypto.randomUUID(),user.id,topic,key,hook,style,user.id).run();
       if(Number(claim.meta?.changes||0)!==1)return json({ok:false,error:"Duplicate backlog topic or active backlog limit reached."},409);
-      return json({ok:true,originality,hooks},201);
+      return json({ok:true,originality,hooks,editorial},201);
     }
     const editorialMatch=path.match(/^\/api\/content\/backlog\/([a-f0-9-]{36})$/);
     if(editorialMatch&&method==="PATCH"){
@@ -3346,7 +3379,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, calendarInput, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot, selectSocialConnection };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, editorialConcepts, calendarInput, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot, selectSocialConnection };
 
 export default {
   async queue(batch, env) {
