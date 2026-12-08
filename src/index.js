@@ -462,9 +462,29 @@ function normalizeCharacterDNA(c,i=0){
  // Only trusted saved records may supply reference keys. New provider output cannot.
  return next;
 }
+function validCharacterReferenceKey(key,userId,characterId){
+ if(typeof key!=="string"||typeof userId!=="string"||!userId||!/^[a-z0-9-]{1,80}$/.test(characterId||""))return false;
+ const p=key.split("/");
+ return p.length===6&&p[0]==="users"&&p[1]===userId&&p[2]==="projects"&&/^[a-f0-9-]{36}$/i.test(p[3])&&p[4]==="character-references"&&
+ (p[5]===characterId+".png"||["png","jpg","webp"].some(ext=>p[5].startsWith(characterId+"--")&&p[5].endsWith("."+ext)&&/^[a-f0-9-]{36}$/i.test(p[5].slice(characterId.length+2,-ext.length-1))));
+}
+async function readCharacterReference(env,character,userId){
+ const key=character?.character_reference_object_key;
+ if(!validCharacterReferenceKey(key,userId,character?.id))return null;
+ const object=await env.MEDIA.get(key);
+ if(!object||Number(object.size)>5*1024*1024)return null;
+ const bytes=new Uint8Array(await object.arrayBuffer());
+ if(bytes.byteLength>5*1024*1024)return null;
+ const mime=imageMime(bytes);
+ if(!mime)return null;
+ const hash=await imageFingerprint(bytes);
+ if(character.character_reference_sha256&&character.character_reference_sha256!==hash)return null;
+ return {bytes,mime,hash,key};
+}
+
 function characterContinuitySnapshot(c,i=0){
  const next=normalizeCharacterDNA(c,i);
- for(const k of ["character_reference_object_key","character_reference_generated_at"])if(typeof c?.[k]==="string")next[k]=c[k].slice(0,1024);
+ for(const k of ["character_reference_object_key","character_reference_generated_at","character_reference_sha256","character_reference_mime_type"])if(typeof c?.[k]==="string")next[k]=c[k].slice(0,1024);
  return next;
 }
 function lockCharacterDNA(script,continuation){
@@ -2400,9 +2420,9 @@ async function handle(request, env) {
       if(!row)return json({ok:false,error:"Script not found."},404);
       const character=(JSON.parse(row.output_json||"{}").characters||[]).find(c=>c.id===characterId);
       if(!character?.character_reference_object_key)return json({ok:false,error:"This character has no reference image yet."},404);
-      const object=await env.MEDIA.get(character.character_reference_object_key);
-      if(!object)return json({ok:false,error:"Character reference image is missing from R2."},404);
-      return new Response(object.body,{headers:{"content-type":"image/png","cache-control":"private, no-store"}});
+      const reference=await readCharacterReference(env,character,user.id);
+      if(!reference)return json({ok:false,error:"Character reference is missing, invalid or not owned by this account."},404);
+      return new Response(reference.bytes,{headers:{"content-type":reference.mime,"cache-control":"private, no-store"}});
     }
     const characterReferenceMatch=path.match(/^\/api\/projects\/([a-f0-9-]+)\/characters\/([a-z0-9-]+)\/reference$/i);
     if(characterReferenceMatch&&method==="POST"){
@@ -2414,6 +2434,12 @@ async function handle(request, env) {
       if(!row)return json({ok:false,error:"Generate a script before creating character references."},409);
       const script=JSON.parse(row.output_json||"{}"),character=(script.characters||[]).find(c=>c.id===characterId);
       if(!character)return json({ok:false,error:"Character profile not found."},404);
+      const requestBody=await request.json().catch(()=>({}));
+      if(character.character_reference_object_key&&requestBody?.replace!==true){
+        const existing=await readCharacterReference(env,character,user.id);
+        if(!existing)return json({ok:false,error:"Saved reference is unavailable. Explicitly replace the reference to repair it."},409);
+        return json({ok:true,reused:true,character:{...character,reference_url:"/api/projects/"+projectId+"/characters/"+characterId+"/reference/image"}},200);
+      }
       const generationId=crypto.randomUUID();
       const anime=String(project.style||"").toLowerCase()==="anime";
       const prompt=[
@@ -2425,7 +2451,8 @@ async function handle(request, env) {
         "DISTINCTIVE FEATURES: "+String(character.distinctive_features||"").slice(0,350)+".",
         "This is a reusable identity reference, not a story scene. Preserve exact face, hairstyle, eye design, age appearance, body proportions, outfit colors and signature accessories. No other people, no multiple views, no turnaround grid, no text, labels, logos, watermark, props obscuring the body."
       ].join(" ").slice(0,1900);
-      await env.DB.prepare("INSERT INTO generations (id,project_id,user_id,stage,status,input_json) VALUES (?,?,?,'character_reference','processing',?)").bind(generationId,projectId,user.id,JSON.stringify({character_id:characterId,character_name:character.name,model:"@cf/black-forest-labs/flux-1-schnell"})).run();
+      const claimed=await env.DB.prepare("INSERT INTO generations (id,project_id,user_id,stage,status,input_json) SELECT ?,?,?,'character_reference','processing',? WHERE NOT EXISTS (SELECT 1 FROM generations WHERE project_id=? AND user_id=? AND stage='character_reference' AND status='processing' AND json_extract(input_json,'$.character_id')=? AND updated_at>unixepoch()-900)").bind(generationId,projectId,user.id,JSON.stringify({character_id:characterId,character_name:character.name,model:"@cf/black-forest-labs/flux-1-schnell"}),projectId,user.id,characterId).run();
+      if(Number(claimed.meta?.changes||0)!==1)return json({ok:false,error:"Reference generation already in progress."},409);
       try{
         const result=await runTrackedAI(env,{user_id:user.id,project_id:projectId,generation_id:generationId,stage:"character_reference",input_characters:prompt.length},"@cf/black-forest-labs/flux-1-schnell",{prompt,steps:4});
         const value=typeof result==="string"?result:result?.image;
@@ -2435,13 +2462,18 @@ async function handle(request, env) {
         else if(value instanceof ArrayBuffer)bytes=new Uint8Array(value);
         else if(ArrayBuffer.isView(value))bytes=new Uint8Array(value.buffer,value.byteOffset,value.byteLength);
         else throw new Error("Image model returned an unsupported character reference.");
-        if(!bytes?.byteLength)throw new Error("Image model returned an empty character reference.");
-        const objectKey="users/"+user.id+"/projects/"+projectId+"/character-references/"+characterId+".png";
-        await env.MEDIA.put(objectKey,bytes,{httpMetadata:{contentType:"image/png",cacheControl:"private, max-age=3600"},customMetadata:{userId:user.id,projectId,characterId,generationId}});
+        const mime=imageMime(bytes);
+        if(!mime||bytes.byteLength>5*1024*1024)throw new Error("Malformed or oversized character reference.");
+        const hash=await imageFingerprint(bytes),extension=mime==="image/png"?"png":mime==="image/jpeg"?"jpg":"webp";
+        const objectKey="users/"+user.id+"/projects/"+projectId+"/character-references/"+characterId+"--"+generationId+"."+extension;
+        await env.MEDIA.put(objectKey,bytes,{httpMetadata:{contentType:mime,cacheControl:"private, max-age=3600"},customMetadata:{userId:user.id,projectId,characterId,generationId,contentHash:hash}});
         character.character_reference_object_key=objectKey;
         character.character_reference_generated_at=new Date().toISOString();
-        await env.DB.prepare("UPDATE generations SET output_json=?,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(JSON.stringify(script),row.id,user.id).run();
-        const output={character_id:characterId,character_name:character.name,object_key:objectKey,mime_type:"image/png",bytes:bytes.byteLength,model:"@cf/black-forest-labs/flux-1-schnell"};
+        character.character_reference_sha256=hash;
+        character.character_reference_mime_type=mime;
+        const attached=await env.DB.prepare("UPDATE generations SET output_json=?,updated_at=unixepoch() WHERE id=? AND user_id=? AND output_json=?").bind(JSON.stringify(script),row.id,user.id,row.output_json).run();
+        if(Number(attached.meta?.changes||0)!==1){await env.MEDIA.delete(objectKey).catch(()=>{});throw new Error("Character profile changed while generating reference. No reference attached.");}
+        const output={character_id:characterId,character_name:character.name,object_key:objectKey,mime_type:mime,content_sha256:hash,bytes:bytes.byteLength,model:"@cf/black-forest-labs/flux-1-schnell"};
         await env.DB.prepare("UPDATE generations SET status='completed',output_json=?,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(JSON.stringify(output),generationId,user.id).run();
         return json({ok:true,character:{...character,reference_url:"/api/projects/"+projectId+"/characters/"+characterId+"/reference/image"}},201);
       }catch(error){
@@ -2471,7 +2503,7 @@ async function handle(request, env) {
           const id=String(c.id||("character-"+(i+1))).toLowerCase().replace(/[^a-z0-9-]+/g,"-").replace(/^-|-$/g,"").slice(0,80)||("character-"+(i+1));
           const previous=previousCharacters.get(id)||{};
           const next={...previous,id,name:String(c.name||"").trim().slice(0,80),role:String(c.role||"").trim().slice(0,180),visual_identity:String(c.visual_identity||"").trim().slice(0,600),signature_outfit:String(c.signature_outfit||"").trim().slice(0,350),distinctive_features:String(c.distinctive_features||"").trim().slice(0,350)};
-          if(next.visual_identity!==String(previous.visual_identity||"")||next.signature_outfit!==String(previous.signature_outfit||"")||next.distinctive_features!==String(previous.distinctive_features||"")){delete next.character_reference_object_key;delete next.character_reference_generated_at;}
+          if(next.visual_identity!==String(previous.visual_identity||"")||next.signature_outfit!==String(previous.signature_outfit||"")||next.distinctive_features!==String(previous.distinctive_features||"")){delete next.character_reference_object_key;delete next.character_reference_generated_at;delete next.character_reference_sha256;delete next.character_reference_mime_type;}
           return next;
         }).filter(c=>c.name&&c.visual_identity);
         if(!normalized.length)return json({ok:false,error:"Each character needs both a name and a visual identity."},400);
@@ -2545,6 +2577,7 @@ async function handle(request, env) {
       // For a scene focused on one named character, prefer that character's own R2 reference portrait.
       let selectedCharacterReferenceId=null;
       if(sceneCharacters.length===1&&sceneCharacters[0].character_reference_object_key){
+        if(!validCharacterReferenceKey(sceneCharacters[0].character_reference_object_key,user.id,sceneCharacters[0].id))return json({ok:false,error:"Invalid individual reference ownership."},403);
         referenceObjectKey=sceneCharacters[0].character_reference_object_key;
         referenceSource="individual_character_reference";
         selectedCharacterReferenceId=sceneCharacters[0].id;
@@ -2568,6 +2601,7 @@ async function handle(request, env) {
         };
         if(referenceObjectKey){
           try{
+            if(selectedCharacterReferenceId){const verified=await readCharacterReference(env,sceneCharacters[0],user.id);if(!verified)throw new Error("Saved individual reference failed integrity verification.");}
             const referenceObject=await env.MEDIA.get(referenceObjectKey);
             if(!referenceObject)throw new Error("The saved continuity reference image is missing from R2.");
             const referenceBytes=new Uint8Array(await referenceObject.arrayBuffer());
@@ -3055,7 +3089,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, calendarInput, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot, selectSocialConnection };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, calendarInput, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot, selectSocialConnection };
 
 export default {
   async queue(batch, env) {
