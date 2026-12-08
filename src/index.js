@@ -1,3 +1,4 @@
+import {voiceDirectionPlan} from "./voice-direction.js";
 import {CONTINUITY_QC_PROFILE,sceneContinuityManifest,continuityFingerprint,resolveSceneCast} from "./continuity-qc.js";
 
 const json = (data, status = 200, headers = {}) =>
@@ -1105,28 +1106,15 @@ async function processVoiceQueueMessage(message, env) {
   const input=JSON.parse(row.input_json||"{}"),scriptRow=await env.DB.prepare("SELECT output_json FROM generations WHERE id=? AND project_id=? AND user_id=? AND stage='script' AND status='completed'").bind(input.script_generation_id,projectId,userId).first();
   if(!scriptRow)throw new Error("The source script is no longer available.");
   const script=JSON.parse(scriptRow.output_json);
-  // Normalize narration for Aura-2 while preserving its wording and sentence order.
-  const rawNarration=String(script.narration||(script.scenes||[]).map(s=>s.voiceover||"").join(" "));
-  const narration=rawNarration
-    .replace(/\\r\\n?/g,"\\n")
-    .replace(/[\\u2018\\u2019]/g,"'")
-    .replace(/[\\u201C\\u201D]/g,'"')
-    .replace(/[\\u2013\\u2014]/g,", ")
-    .replace(/\\.{4,}/g,"...")
-    .replace(/[ \\t]+/g," ")
-    .replace(/ *\\n+ */g,"\\n")
-    .replace(/\\s+([,.;!?])/g,"$1")
-    .replace(/([,;:])(?=\\S)/g,"$1 ")
-    .replace(/([.!?])(?=[A-Z])/g,"$1 ")
-    .trim();
-  if(!narration||narration.length>2000)throw new Error("Narration is empty or exceeds Aura-2's 2,000 character per request limit.");
+  const direction=voiceDirectionPlan(script);
+  const narration=direction.text;
   await env.DB.prepare("UPDATE generations SET status='processing',updated_at=unixepoch() WHERE id=? AND user_id=?").bind(generationId,userId).run();
   const model="@cf/deepgram/aura-1";
   const provider="cloudflare-workers-ai";
   const voice="luna";
   const mimeType="audio/mpeg";
   const objectKey="users/"+userId+"/projects/"+projectId+"/voice/"+generationId+".mp3";
-  const outputFor=bytes=>({object_key:objectKey,mime_type:mimeType,bytes,provider,model,language:"en",voice,characters:narration.length,source_characters:rawNarration.length,preprocessing:"punctuation-and-whitespace-normalized"});
+  const outputFor=(bytes,checkpointProfile=null)=>({object_key:objectKey,mime_type:mimeType,bytes,provider,model,language:"en",voice,characters:narration.length,source_characters:direction.source_characters,preprocessing:checkpointProfile||direction.profile,voice_direction:checkpointProfile==="legacy-checkpoint"?null:{profile:direction.profile,delivery:direction.delivery,metrics:direction.metrics,warnings:direction.warnings}});
   // R2 is the durable checkpoint. If a prior attempt stored audio but crashed
   // before updating D1, recover that exact generation without new AI usage.
   const checkpoint=await env.MEDIA.head(objectKey);
@@ -1136,10 +1124,11 @@ async function processVoiceQueueMessage(message, env) {
       const error=new Error("Existing audio checkpoint metadata is invalid; refusing automatic regeneration.");
       error.code="INVALID_VOICE_CHECKPOINT";throw error;
     }
-    await env.DB.prepare("UPDATE generations SET status='completed',output_json=?,error_message=NULL,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(JSON.stringify(outputFor(checkpoint.size)),generationId,userId).run();
+    await env.DB.prepare("UPDATE generations SET status='completed',output_json=?,error_message=NULL,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(JSON.stringify(outputFor(checkpoint.size,meta.voiceDirectionProfile===direction.profile?direction.profile:"legacy-checkpoint")),generationId,userId).run();
     console.log(JSON.stringify({event:"background_voice_checkpoint_recovered",generation_id:generationId,project_id:projectId,bytes:checkpoint.size}));
     message.ack();return;
   }
+  if(direction.warnings.includes("UNSUPPORTED_STAGE_DIRECTION")){const error=new Error("Narration contains unsupported stage directions. Edit the script before generating voice.");error.code="INVALID_VOICE_DIRECTION";throw error;}
   const result=await runTrackedAI(env,{user_id:userId,project_id:projectId,generation_id:generationId,stage:"voice",input_characters:narration.length},model,{text:narration,speaker:voice,encoding:"mp3"});
   const audioValue=result&&typeof result.getReader==="function"?result:(typeof result==="string"?result:result?.audio);
   let audio;
@@ -1168,14 +1157,14 @@ async function processVoiceQueueMessage(message, env) {
     throw new Error("Aura-1 returned an unsupported audio response.");
   }
   if(!audio||!audio.byteLength)throw new Error("Aura-1 returned an empty audio file.");
-  await env.MEDIA.put(objectKey,audio,{httpMetadata:{contentType:mimeType,cacheControl:"private, max-age=3600"},customMetadata:{userId,projectId,generationId}});
+  await env.MEDIA.put(objectKey,audio,{httpMetadata:{contentType:mimeType,cacheControl:"private, max-age=3600"},customMetadata:{userId,projectId,generationId,voiceDirectionProfile:direction.profile}});
   const output=outputFor(audio.byteLength);
   await env.DB.prepare("UPDATE generations SET status='completed',output_json=?,error_message=NULL,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(JSON.stringify(output),generationId,userId).run();
   console.log(JSON.stringify({event:"background_voice_completed",generation_id:generationId,project_id:projectId}));message.ack();
  }catch(error){
   const detail=String(error?.message||error).slice(0,500),attempts=Number(message.attempts||1);
   console.error(JSON.stringify({event:"background_voice_attempt_failed",generation_id:generationId,attempts,error:detail}));
-  if(isAIQuotaStop(error)||error?.code==="INVALID_VOICE_CHECKPOINT"||attempts>=3){await env.DB.prepare("UPDATE generations SET status='failed',error_message=?,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(detail,generationId,userId).run();message.ack();}
+  if(isAIQuotaStop(error)||["INVALID_VOICE_CHECKPOINT","INVALID_VOICE_DIRECTION"].includes(error?.code)||attempts>=3){await env.DB.prepare("UPDATE generations SET status='failed',error_message=?,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(detail,generationId,userId).run();message.ack();}
   else message.retry({delaySeconds:Math.min(60,attempts*15)});
  }
 }
