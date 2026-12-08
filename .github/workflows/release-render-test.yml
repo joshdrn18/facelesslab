@@ -1,4 +1,4 @@
-name: FacelessLab RC1 Saved Media Test
+name: FacelessLab Cinematic 2.0 Release Verification
 on:
   push:
     branches: ['upgrade/phase-1-safety']
@@ -70,9 +70,11 @@ jobs:
               return Buffer.concat(chunks,total);
             };
             dir=await mkdtemp(join(tmpdir(),'fl-release-render-'));const output=join(dir,'part21.mp4');
+            const started=performance.now();
             const render=await renderSavedEpisode({projectId:id,scriptState,voice,visuals,subtitles,workdir:dir,outputPath:output,download});
             const qc=inspectMedia(output,{width:720,height:1280,fps:30});
-            const report={episode:21,render,qc,noInference:true,noBackupWrite:true,noPublishing:true};
+            const report={episode:21,render,qc,elapsed_ms:Math.round(performance.now()-started),noInference:true,noBackupWrite:true,noPublishing:true};
+            if(render.profile!=='native-cinematic-v15'||qc.profile!=='media-qc-v3'||qc.metrics?.temporal?.scan_passes!==1)throw Error('Release render or quality profile mismatch');
             console.log(JSON.stringify(report));
             await appendFile(process.env.GITHUB_STEP_SUMMARY,'### Real saved media test\n\n'+JSON.stringify(report,null,2)+'\n');
             if(!qc.passed)throw Error('Real media QC failed: '+qc.errors.join(', '));
