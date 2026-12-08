@@ -105,5 +105,6 @@ jobs:
           FACELESSLAB_MODE: ${{ github.event_name == 'schedule' && vars.FACELESSLAB_PAUSE != 'true' && 'public' || (github.event_name == 'workflow_dispatch' && 'render-only' || 'budget-audit') }}
           # Owner-authorized Part 21 pilot. Live budget checks remain mandatory; no new AI.
           FACELESSLAB_PILOT_ONLY: 'true'
+          FACELESSLAB_SOUND_DESIGN: ${{ vars.FACELESSLAB_SOUND_DESIGN }}
           FACELESSLAB_PUBLISH_SLOT: ${{ steps.window.outputs.slot }}
         run: node scripts/auto-produce.mjs

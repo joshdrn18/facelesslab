@@ -174,7 +174,7 @@ try{
    if(!size||(announced&&announced!==size))throw Error('Saved media size mismatch');
    return Buffer.concat(chunks,size);
   };
-  const nativeResult=await renderSavedEpisode({projectId:id,...savedAssets,workdir,outputPath:file,download});
+  const nativeResult=await renderSavedEpisode({projectId:id,...savedAssets,workdir,outputPath:file,download,soundDesign:mode==='render-only'&&process.env.FACELESSLAB_SOUND_DESIGN==='true'});
   console.log('Native cinematic render: '+JSON.stringify(nativeResult));
  }else{
  const {chromium}=await import('playwright');
