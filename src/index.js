@@ -513,7 +513,40 @@ function lockCharacterDNA(script,continuation){
  return {characters:[...locked.values()],scenes,report:{version:CHARACTER_DNA_VERSION,locked_count:prior.length,cast_count:locked.size,warnings}};
 }
 
-const VISUAL_DIRECTION_VERSION="visual-director-v6";
+// Match only saved scene assets with exactly the requested cast, never a single
+// character portrait or inherited generic anchor for a multi-character shot.
+function exactGroupReference(rows,characters,userId,projectIds,sceneNumber,currentProjectId){
+ const target=[...new Set(characters.map(c=>c.id))].sort();
+ if(target.length<2||target.length>5)return null;
+ for(const row of rows||[]){
+  if(!projectIds.includes(row.project_id))continue;
+  let m;try{m=typeof row.output_json==="string"?JSON.parse(row.output_json):row.output_json;}catch{continue;}
+  if(!m||!Array.isArray(m.character_ids))continue;
+  if(row.project_id===currentProjectId&&Number(m.scene_number)===sceneNumber)continue;
+  const ids=[...new Set(m.character_ids)].sort();
+  if(ids.length!==target.length||ids.some((id,i)=>id!==target[i]))continue;
+  const prefix="users/"+userId+"/projects/"+row.project_id+"/visuals/";
+  if(typeof m.object_key!=="string"||!m.object_key.startsWith(prefix)||!/^[a-f0-9-]{36}\.(png|jpg|webp)$/i.test(m.object_key.slice(prefix.length)))continue;
+  if(!/^[a-f0-9]{64}$/i.test(m.content_sha256||""))continue;
+  return {key:m.object_key,sha256:m.content_sha256,character_ids:ids,project_id:row.project_id,scene_number:Number(m.scene_number)||null};
+ }
+ return null;
+}
+function balancedCastPrompt(characters,budget=720){
+ if(!Array.isArray(characters)||!characters.length)return "";
+ const clean=(v,n)=>String(v||"").replace(/\s+/g," ").trim().slice(0,n);
+ const cast=characters.slice(0,5),per=Math.floor((Math.min(760,budget)-2*(cast.length-1))/cast.length);
+ return cast.map(c=>{
+  const label=clean(c.name,Math.min(40,Math.floor(per*.24)))+": ";
+  const room=Math.max(0,per-label.length-22);
+  const identity=clean(c.visual_identity,Math.floor(room*.50));
+  const outfit=clean(c.signature_outfit,Math.floor(room*.30));
+  const features=clean(c.distinctive_features,Math.floor(room*.20));
+  return label+identity+", outfit "+outfit+", features "+features;
+ }).join("; ");
+}
+
+const VISUAL_DIRECTION_VERSION="visual-director-v7";
 function visualBrief({project,script,scene,sceneIndex,continuation,previousScene}){
  const clean=(v,n)=>String(v||"").replace(/\s+/g," ").trim().slice(0,n);
  const anime=String(project?.style||"").toLowerCase()==="anime";
@@ -525,7 +558,6 @@ function visualBrief({project,script,scene,sceneIndex,continuation,previousScene
   const name=normalizedWords(c?.name).join(" ");
   return name&&(" "+words+" ").includes(" "+name+" ");
  }).slice(0,5);
- const cast=sceneCharacters.map(c=>clean(c.name,40)+": "+clean(c.visual_identity,180)+", outfit "+clean(c.signature_outfit,100)+", features "+clean(c.distinctive_features,75)).join("; ");
  const visual=clean(scene?.visual_prompt,380),moment=clean(scene?.voiceover,180);
  const shotHint=/\b(wide shot|establishing shot|panorama|aerial)\b/i.test(visual)?"Wide establishing shot":/\b(close.up|macro)\b/i.test(visual)?"Intimate close-up":/\b(tracking|chase|running)\b/i.test(visual)?"Dynamic medium tracking shot": ["Wide establishing shot","Medium action shot","Close-up detail","Low-angle shot","Over-the-shoulder","Wide consequence shot","Emotional final shot"][Math.max(0,sceneIndex)%7];
  const style=anime?"Premium original 2D anime film still, expressive cel shading, painted environment, consistent linework and palette.":"Cinematic photorealistic film still, natural anatomy, motivated lighting, coherent lens and color grade.";
@@ -536,7 +568,9 @@ function visualBrief({project,script,scene,sceneIndex,continuation,previousScene
   const remaining=1700-prompt.length-label.length-2;
   if(remaining>0&&value)prompt+=" "+label+clean(value,Math.min(max,remaining))+".";
  };
- append("Cast lock: ",cast,760);
+ if(sceneCharacters.length>1)append("Group staging: ","Show each named person once. Separate silhouettes and clothing. Do not swap faces, outfits or accessories between subjects.",160);
+ const castBudget=Math.min(760,1700-prompt.length-"Cast lock: ".length-2);
+ if(castBudget>0)append("Cast lock: ",balancedCastPrompt(sceneCharacters,castBudget),castBudget);
  if(sceneIndex===0&&continuation)append("Previous ending: ",continuation.ending_state||continuation.previous_ending_visual_prompt,170);
  append("Character bible: ",script?.character_bible||continuation?.character_bible,200);
  append("Previous action (do not repeat): ",previousScene?.voiceover,100);
@@ -2556,7 +2590,7 @@ async function handle(request, env) {
       if(!visualPrompt)return json({ok:false,error:"This scene has no visual prompt."},422);
       const continuation=project.continuity_json?JSON.parse(project.continuity_json):null;
       const {prompt,continuityPrompt,sceneCharacters,version:visualDirectionVersion,shotHint}=visualBrief({project,script,scene,sceneIndex,continuation,previousScene});
-      let referenceObjectKey=null,referenceSource=null;
+      let referenceObjectKey=null,referenceSource=null,groupReference=null;
       // Prefer one stable series character-reference frame across all scenes and episodes.
       if(continuation?.character_reference_object_key||continuation?.reference_image_object_key){
         referenceObjectKey=continuation.character_reference_object_key||continuation.reference_image_object_key;
@@ -2582,6 +2616,13 @@ async function handle(request, env) {
         referenceSource="individual_character_reference";
         selectedCharacterReferenceId=sceneCharacters[0].id;
       }
+      if(sceneCharacters.length>1){
+        const projectIds=[projectId];
+        if(project.parent_project_id&&project.parent_project_id!==projectId)projectIds.push(project.parent_project_id);
+        const candidates=await env.DB.prepare("SELECT project_id,output_json FROM generations WHERE user_id=? AND project_id IN (?,?) AND stage='visuals' AND status='completed' ORDER BY created_at DESC LIMIT 60").bind(user.id,projectId,projectIds[1]||projectId).all();
+        groupReference=exactGroupReference(candidates.results,sceneCharacters,user.id,projectIds,sceneNumber,projectId);
+        referenceObjectKey=groupReference?.key||null;referenceSource=groupReference?"matched_group_scene":null;selectedCharacterReferenceId=null;
+      }
       if(Array.isArray(scene.character_ids)&&scene.character_ids.length===0){referenceObjectKey=null;referenceSource=null;selectedCharacterReferenceId=null;}
       if(referenceObjectKey&&!String(referenceObjectKey).startsWith("users/"+user.id+"/projects/"))return json({ok:false,error:"Invalid visual reference ownership."},403);
       const generationId=crypto.randomUUID();
@@ -2606,6 +2647,7 @@ async function handle(request, env) {
             if(!referenceObject)throw new Error("The saved continuity reference image is missing from R2.");
             const referenceBytes=new Uint8Array(await referenceObject.arrayBuffer());
             if(!referenceBytes.byteLength||referenceBytes.byteLength>5*1024*1024)throw new Error("The continuity reference image is empty or larger than 5 MB.");
+            if(groupReference&&await imageFingerprint(referenceBytes)!==groupReference.sha256)throw new Error("Group reference failed integrity verification.");
             const strength=["series_character_reference","project_character_reference"].includes(referenceSource)?0.44:referenceSource==="previous_episode_ending"?0.42:0.50;
             referenceStrength=strength;
             const result=await runTrackedAI(env,{user_id:user.id,project_id:projectId,generation_id:generationId,stage:"visuals",input_characters:continuityPrompt.length,input_bytes:referenceBytes.byteLength},"@cf/runwayml/stable-diffusion-v1-5-img2img",{
@@ -2632,7 +2674,7 @@ async function handle(request, env) {
         // Scene one becomes the persistent character-reference frame. Reuse it instead of
         // generating an extra portrait, keeping image-generation cost and storage low.
         const characterReferenceObjectKey=referenceObjectKey||objectKey;
-        const output={object_key:objectKey,mime_type:mimeType,bytes:bytes.byteLength,content_sha256:contentHash,visual_direction_version:visualDirectionVersion,camera_hint:shotHint,character_ids:sceneCharacters.map(c=>c.id).filter(Boolean),character_dna_version:CHARACTER_DNA_VERSION,provider:"cloudflare-workers-ai",model:actualModel,scene_number:sceneNumber,prompt,continuity_mode:continuityMode,reference_source:referenceSource,reference_object_key:referenceObjectKey,reference_strength:referenceStrength,character_reference_object_key:characterReferenceObjectKey,character_reference_source:referenceSource==="individual_character_reference"?"individual_character_reference":referenceObjectKey?"reused_existing_anchor":"scene_1_anchor",character_reference_id:selectedCharacterReferenceId,continuity_fallback_error:continuityFallback};
+        const output={object_key:objectKey,mime_type:mimeType,bytes:bytes.byteLength,content_sha256:contentHash,visual_direction_version:visualDirectionVersion,camera_hint:shotHint,character_ids:sceneCharacters.map(c=>c.id).filter(Boolean),character_dna_version:CHARACTER_DNA_VERSION,cast_conditioning:sceneCharacters.length>1?(groupReference&&continuityMode==="image-to-image"?"matched_group_reference":"balanced_text_cast"):sceneCharacters.length===1?(selectedCharacterReferenceId&&continuityMode==="image-to-image"?"individual_reference":"single_cast_prompt"):"no_named_cast",group_reference_verified:Boolean(groupReference&&continuityMode==="image-to-image"),provider:"cloudflare-workers-ai",model:actualModel,scene_number:sceneNumber,prompt,continuity_mode:continuityMode,reference_source:referenceSource,reference_object_key:referenceObjectKey,reference_strength:referenceStrength,character_reference_object_key:characterReferenceObjectKey,character_reference_source:referenceSource==="individual_character_reference"?"individual_character_reference":referenceObjectKey?"reused_existing_anchor":"scene_1_anchor",character_reference_id:selectedCharacterReferenceId,continuity_fallback_error:continuityFallback};
         await env.DB.prepare("UPDATE generations SET status='completed',output_json=?,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(JSON.stringify(output),generationId,user.id).run();
         return json({ok:true,generation_id:generationId,visual:{generation_id:generationId,...output}},201);      }catch(error){
         await env.DB.prepare("UPDATE generations SET status='failed',error_message=?,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(String(error.message||error).slice(0,500),generationId,user.id).run();
@@ -3089,7 +3131,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, calendarInput, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot, selectSocialConnection };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, calendarInput, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot, selectSocialConnection };
 
 export default {
   async queue(batch, env) {
