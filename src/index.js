@@ -454,27 +454,62 @@ function inspectScriptQuality(script,project={},continuation=null){
   return {version:SCRIPT_QUALITY_VERSION,passed:errors.length===0,errors,warnings,metrics:{word_count:words.length,scene_count:scenes.length,scene_seconds:Math.round(duration*100)/100,words_per_second:Math.round(wps*100)/100}};
 }
 
-const VISUAL_DIRECTION_VERSION="visual-director-v5";
+const CHARACTER_DNA_VERSION="character-dna-v1";
+function normalizeCharacterDNA(c,i=0){
+ const clean=(v,n)=>typeof v==="string"?v.replace(/\s+/g," ").trim().slice(0,n):"";
+ const name=clean(c?.name,80),id=clean(c?.id||name,160).toLowerCase().replace(/[^a-z0-9-]+/g,"-").replace(/^-|-$/g,"").slice(0,80)||("character-"+(i+1));
+ const next={id,name,role:clean(c?.role,180),visual_identity:clean(c?.visual_identity,600),signature_outfit:clean(c?.signature_outfit,350),distinctive_features:clean(c?.distinctive_features,350)};
+ // Only trusted saved records may supply reference keys. New provider output cannot.
+ return next;
+}
+function characterContinuitySnapshot(c,i=0){
+ const next=normalizeCharacterDNA(c,i);
+ for(const k of ["character_reference_object_key","character_reference_generated_at"])if(typeof c?.[k]==="string")next[k]=c[k].slice(0,1024);
+ return next;
+}
+function lockCharacterDNA(script,continuation){
+ const prior=(Array.isArray(continuation?.previous_characters)?continuation.previous_characters:[]).slice(0,8).map(characterContinuitySnapshot).filter(c=>c.name&&c.visual_identity);
+ const locked=new Map(),names=new Set(),warnings=[];
+ for(const c of prior){const name=c.name.toLowerCase();if(!locked.has(c.id)&&!names.has(name)){locked.set(c.id,c);names.add(name);}}
+ const generated=(Array.isArray(script?.characters)?script.characters:[]).slice(0,8).map(normalizeCharacterDNA).filter(c=>c.name&&c.visual_identity);
+ const seen=new Set();
+ for(const c of generated){
+  const previous=locked.get(c.id)||[...locked.values()].find(p=>p.name.toLowerCase()===c.name.toLowerCase());
+  if(previous){
+   seen.add(previous.id);
+   if(["id","name","visual_identity","signature_outfit","distinctive_features"].some(k=>c[k]!==previous[k]))warnings.push({code:"ESTABLISHED_DNA_RESTORED",id:previous.id});
+   continue;
+  }
+  if(locked.size>=8){warnings.push({code:"CAST_CAP_REACHED",id:c.id});continue;}
+  locked.set(c.id,c);names.add(c.name.toLowerCase());seen.add(c.id);
+ }
+ for(const c of prior)if(!seen.has(c.id))warnings.push({code:"ESTABLISHED_CAST_RETAINED",id:c.id});
+ return {characters:[...locked.values()],report:{version:CHARACTER_DNA_VERSION,locked_count:prior.length,cast_count:locked.size,warnings}};
+}
+
+const VISUAL_DIRECTION_VERSION="visual-director-v6";
 function visualBrief({project,script,scene,sceneIndex,continuation,previousScene}){
  const clean=(v,n)=>String(v||"").replace(/\s+/g," ").trim().slice(0,n);
  const anime=String(project?.style||"").toLowerCase()==="anime";
  const words=normalizedWords(String(scene?.voiceover||"")+" "+String(scene?.visual_prompt||"")).join(" ");
+ const explicitIds=Array.isArray(scene?.character_ids)?new Set(scene.character_ids.filter(v=>typeof v==="string").slice(0,8)):null;
  const sceneCharacters=(Array.isArray(script?.characters)?script.characters:[]).filter(c=>{
+  if(explicitIds)return explicitIds.has(c?.id);
   const name=normalizedWords(c?.name).join(" ");
   return name&&(" "+words+" ").includes(" "+name+" ");
  }).slice(0,5);
- const cast=sceneCharacters.map(c=>clean(c.name,40)+": "+clean(c.visual_identity,105)+", outfit "+clean(c.signature_outfit,65)+", features "+clean(c.distinctive_features,45)).join("; ");
+ const cast=sceneCharacters.map(c=>clean(c.name,40)+": "+clean(c.visual_identity,180)+", outfit "+clean(c.signature_outfit,100)+", features "+clean(c.distinctive_features,75)).join("; ");
  const visual=clean(scene?.visual_prompt,380),moment=clean(scene?.voiceover,180);
  const shotHint=/\b(wide shot|establishing shot|panorama|aerial)\b/i.test(visual)?"Wide establishing shot":/\b(close.up|macro)\b/i.test(visual)?"Intimate close-up":/\b(tracking|chase|running)\b/i.test(visual)?"Dynamic medium tracking shot": ["Wide establishing shot","Medium action shot","Close-up detail","Low-angle shot","Over-the-shoulder","Wide consequence shot","Emotional final shot"][Math.max(0,sceneIndex)%7];
  const style=anime?"Premium original 2D anime film still, expressive cel shading, painted environment, consistent linework and palette.":"Cinematic photorealistic film still, natural anatomy, motivated lighting, coherent lens and color grade.";
  const mandatory="Vertical 9:16. One location, one clear focal action, one instant. Keep recurring faces, hair, wardrobe and accessories unchanged. No extra characters, repeated composition, collage, panels, text, logos, watermarks or malformed anatomy.";
- const parts=[style,mandatory,"Visual brief: "+visual,"Narrated action: "+moment,"Camera: "+shotHint+". Layered depth and a readable silhouette; leave lower frame clear for captions."];
+ const parts=[style,mandatory,"Narrated action: "+moment,"Visual brief: "+visual,"Camera: "+shotHint+". Layered depth and a readable silhouette; leave lower frame clear for captions."];
  let prompt=parts.join(" ");
  const append=(label,value,max)=>{
   const remaining=1700-prompt.length-label.length-2;
   if(remaining>0&&value)prompt+=" "+label+clean(value,Math.min(max,remaining))+".";
  };
- append("Cast lock: ",cast,420);
+ append("Cast lock: ",cast,760);
  if(sceneIndex===0&&continuation)append("Previous ending: ",continuation.ending_state||continuation.previous_ending_visual_prompt,170);
  append("Character bible: ",script?.character_bible||continuation?.character_bible,200);
  append("Previous action (do not repeat): ",previousScene?.voiceover,100);
@@ -714,7 +749,7 @@ async function generateScriptWithProviders(env, project, continuation = null) {
     project.style === "anime"
       ? "You are a Japanese anime short-film director and storyboard artist. Create a coherent anime episode, not a slideshow. Design recurring characters and preserve their exact appearance across every scene."
       : "You are a professional short-form documentary director and storyboard artist. Create a coherent visual story, not a random image slideshow.",
-    `Return exactly one valid JSON object with this schema: {"title":"string","hook":"string","narration":"string","scenes":[{"scene":"number","duration_seconds":"number","voiceover":"string","visual_prompt":"string","on_screen_text":"string","transition":"string"}],"closing":"string","cta":"string","estimated_duration_seconds":"number","series_summary":"string","character_bible":"string","characters":[{"id":"stable-slug","name":"string","role":"string","visual_identity":"string","signature_outfit":"string","distinctive_features":"string"}],"ending_state":"string","youtube_title_options":["string","string","string"],"youtube_description":"string","youtube_tags":["string"],"hashtags":["string"],"thumbnail_text":"string","pinned_comment":"string"}.`,
+    `Return exactly one valid JSON object with this schema: {"title":"string","hook":"string","narration":"string","scenes":[{"scene":"number","duration_seconds":"number","voiceover":"string","visual_prompt":"string","on_screen_text":"string","transition":"string","character_ids":["stable-slug"]}],"closing":"string","cta":"string","estimated_duration_seconds":"number","series_summary":"string","character_bible":"string","characters":[{"id":"stable-slug","name":"string","role":"string","visual_identity":"string","signature_outfit":"string","distinctive_features":"string"}],"ending_state":"string","youtube_title_options":["string","string","string"],"youtube_description":"string","youtube_tags":["string"],"hashtags":["string"],"thumbnail_text":"string","pinned_comment":"string"}.`,
     "Narration must contain " + minWords + " to " + maxWords + " spoken words (aim for " + targetWords + "). Keep it natural and avoid padding.",
     "VOCABULARY: Use broad, precise, varied vocabulary suited to the topic. Mix short punchy lines with longer flowing sentences. Prefer concrete verbs, specific nouns, sensory detail, fresh comparisons and conversational phrasing. Vary sentence openings, transitions and sentence rhythm. Avoid thesaurus stuffing, cliches, filler, repeated adjectives, repeated rhetorical questions and robotic phrases such as Imagine this, In this video, Let us dive in. Every sentence must add a fact, image, emotion or forward movement.",
     "VOICE-OVER PERFORMANCE: Write for the ear, not the page. Use clear spoken English and natural contractions when they fit. Most sentences should be easy to say in one breath; favor roughly 8–18 words, while deliberately varying length for impact. Break up overloaded sentences instead of chaining several clauses. Use commas and periods for natural pauses; do not rely on repeated ellipses, exclamation marks, or rhetorical questions. Avoid starting consecutive sentences with the same word and do not overuse transitions such as But, And, Now, or Then. Avoid fragments that sound accidental, tongue-twisters, dense lists of names, and formal essay phrases. Read every line mentally as narration and rewrite anything stiff, vague, repetitive, or difficult to pronounce.",
@@ -725,7 +760,7 @@ async function generateScriptWithProviders(env, project, continuation = null) {
     "YOUTUBE PUBLISHING PACK: Provide 3 distinct concise title options. Write a useful description with a strong first 2 lines, concise summary, relevant context and natural CTA; no keyword stuffing. Provide 8–15 relevant search tags as plain phrases without #, 3–5 relevant hashtags with #, thumbnail_text of 2–5 punchy mobile-readable words that does not simply repeat the title, and a pinned_comment that invites a genuine response.",
     "Create 5 to 7 scenes covering the full target duration. Scene voiceovers must divide the narration in order, preserve its exact sequence, and collectively cover the whole narration.",
     "STORYBOARD RULES: Every scene must depict the exact event, person, place, object, or action being described by that scene's voiceover. Build a logical beginning-middle-ending sequence. Each scene must be a new visual moment and materially different from the previous scene; never reuse the same image idea, pose, camera angle, or setting just to fill time.",
-    "CHARACTER CAST: Return 1–5 recurring character profiles with stable id, name, role, visual_identity, signature_outfit and distinctive_features. Keep each design distinct and consistent. Mention named characters in scene visual prompts where natural. Return an empty characters array if none. "+
+    "CHARACTER CAST: Return 1–5 recurring character profiles with stable id, name, role, visual_identity, signature_outfit and distinctive_features. Keep each design distinct and consistent. For each scene return character_ids containing exactly the stable IDs visibly present, or [] when none. Mention named characters in scene visual prompts where natural. Return an empty characters array if none. "+
     "VISUAL PROMPT RULES: Write each visual_prompt as a concrete image-generation instruction describing one specific photographic/cinematic moment, including subject, action, setting, and shot framing. Make prompts specific and distinct, not vague mood words. Keep recurring people recognizably consistent across scenes by repeating concise identity, age range, hairstyle, clothing, and other non-sensitive visual details when relevant. Keep the overall art direction, color palette, lighting, and realism consistent across the whole story.",
     "Never request collages, grids, split screens, contact sheets, storyboards, comic panels, screenshots, posters, infographics, UI, multiple frames, or images containing text. Each visual must be one clean full-frame scene. No text, captions, logos, borders, or watermarks in the image.",
     "Keep each on_screen_text under 8 words and each transition to a few words. Scene voiceovers must preserve the narration sequence exactly, covering every sentence once without omissions or duplication. Keep narration smooth for TTS: clean punctuation, pronounceable names, no stage directions, emoji, markdown or bracketed sound effects. Start with a strong 2-second hook and finish with a natural CTA. Return JSON only; no markdown or commentary.",
@@ -840,11 +875,9 @@ async function processScriptQueueMessage(message, env) {
   const project={...row,user_id:userId};
   const continuation=project.parent_project_id&&project.continuity_json?JSON.parse(project.continuity_json):null;
   const result=await generateScriptWithProviders(env,project,continuation),script=result.script;
-  script.characters=(Array.isArray(script.characters)?script.characters:[]).slice(0,8).map((c,i)=>{
-   const name=String(c?.name||"").trim().slice(0,80);
-   const id=String(c?.id||name.toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"")||("character-"+(i+1))).toLowerCase().replace(/[^a-z0-9-]+/g,"-").replace(/^-|-$/g,"").slice(0,80)||("character-"+(i+1));
-   return {id,name,role:String(c?.role||"").trim().slice(0,180),visual_identity:String(c?.visual_identity||"").trim().slice(0,600),signature_outfit:String(c?.signature_outfit||"").trim().slice(0,350),distinctive_features:String(c?.distinctive_features||"").trim().slice(0,350)};
-  }).filter(c=>c.name&&c.visual_identity);
+  const dna=lockCharacterDNA(script,continuation);
+  script.characters=dna.characters;
+  script._character_dna=dna.report;
   if(!script||typeof script!=="object"||!Array.isArray(script.scenes)||!script.narration)throw new Error("AI response is missing required script fields.");
   await env.DB.prepare("UPDATE generations SET status='completed',output_json=?,error_message=NULL,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(JSON.stringify({...script,_quality:result.quality,_provider:result.provider,_provider_type:"external-api",_model:result.model}),generationId,userId).run();
   await env.DB.prepare("UPDATE projects SET status='completed',updated_at=unixepoch() WHERE id=? AND user_id=?").bind(projectId,userId).run();
@@ -2831,7 +2864,7 @@ async function handle(request, env) {
       const continuity = {
         root_project_id:rootProjectId, episode_number:episodeNumber, previous_project_id:parentId,
         previous_title:previousScript.title||parent.title,
-        previous_characters:(Array.isArray(previousScript.characters)?previousScript.characters:[]).slice(0,8).map(c=>({id:String(c?.id||"").slice(0,80),name:String(c?.name||"").slice(0,80),visual_identity:String(c?.visual_identity||"").slice(0,350),signature_outfit:String(c?.signature_outfit||"").slice(0,200)})).filter(c=>c.id&&c.name),
+        previous_characters:(Array.isArray(previousScript.characters)?previousScript.characters:[]).slice(0,8).map(characterContinuitySnapshot).filter(c=>c.id&&c.name&&c.visual_identity),
         previous_narration:String(previousScript.narration||"").slice(-2600),
         previous_ending_voiceover:String(lastScene.voiceover||"").slice(0,900),
         previous_ending_visual_prompt:String(lastScene.visual_prompt||endingVisual?.prompt||"").slice(0,1000),
@@ -3013,7 +3046,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, calendarInput, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot, selectSocialConnection };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, calendarInput, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot, selectSocialConnection };
 
 export default {
   async queue(batch, env) {
