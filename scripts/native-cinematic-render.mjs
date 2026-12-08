@@ -16,7 +16,7 @@ import {planTransitions,transitionGraph} from './scene-transitions.mjs';
 import {planComposition,compositionFilter} from './scene-composition.mjs';
 import {planSoundDesign,synthesizeSoundWav} from './sound-design.mjs';
 
-export const RENDER_PROFILE = 'native-cinematic-v18';
+export const RENDER_PROFILE = 'native-cinematic-v19';
 // Resolve a bounded camera vocabulary from the storyboard, never raw filter text.
 export function sceneDirection(scene,index){
  const hint=String(scene?.camera_direction||'').toLowerCase().trim();
@@ -280,6 +280,6 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
     const rendered=probe(output),v=rendered.streams?.find(s=>s.codec_type==='video'),a=rendered.streams?.find(s=>s.codec_type==='audio');
     if(!v||!a||v.width!==width||v.height!==height||v.codec_name!=='h264'||Math.abs(Number(rendered.format.duration)-seconds)>.15)throw Error('Native render validation failed');
     ffmpeg(['-xerror','-i',output,'-f','null','-'],work);
-    return {profile:RENDER_PROFILE,width,height,fps,performance:{elapsed_ms:Math.round(performance.now()-started),scene_timings:timings,render_speed:Number((seconds*1000/Math.max(1,performance.now()-started)).toFixed(3))},grading:{profile:'source-aware-color-v2',moods:grades.map(g=>g.mood),source_tones:tonalReport},atmosphere:{profile:'restrained-atmosphere-v1',scenes:atmosphereReport},transitions:{profile:'frame-preserving-v2',boundaries:transitions},composition:{profile:'safe-framing-v1',scenes:compositionReport},depth:{layered_scenes:depthReport.length,flat_scenes:scenes.length-depthReport.length,details:depthReport},similarity,editorial:{profile:'editorial-pacing-v1',scenes:editorial},scene_timing:aligned?'verified-word-timestamps':'weighted-estimate',audio_mastering:{target_lufs:-16,true_peak_target_db:-1.5},sound_design:{profile:soundPlan.profile,enabled:soundDesign===true,mixed,ducking:mixed?'speech-sidechain':null,events:soundPlan.events},frames:frames.reduce((a,b)=>a+b,0),duration:Number(rendered.format.duration),bytes:(await stat(output)).size};
+    return {profile:RENDER_PROFILE,width,height,fps,performance:{elapsed_ms:Math.round(performance.now()-started),scene_timings:timings,render_speed:Number((seconds*1000/Math.max(1,performance.now()-started)).toFixed(3))},grading:{profile:'source-aware-color-v2',moods:grades.map(g=>g.mood),source_tones:tonalReport},atmosphere:{profile:'restrained-atmosphere-v2',scenes:atmosphereReport},transitions:{profile:'frame-preserving-v2',boundaries:transitions},composition:{profile:'safe-framing-v1',scenes:compositionReport},depth:{layered_scenes:depthReport.length,flat_scenes:scenes.length-depthReport.length,details:depthReport},similarity,editorial:{profile:'editorial-pacing-v1',scenes:editorial},scene_timing:aligned?'verified-word-timestamps':'weighted-estimate',audio_mastering:{target_lufs:-16,true_peak_target_db:-1.5},sound_design:{profile:soundPlan.profile,enabled:soundDesign===true,mixed,ducking:mixed?'speech-sidechain':null,events:soundPlan.events},frames:frames.reduce((a,b)=>a+b,0),duration:Number(rendered.format.duration),bytes:(await stat(output)).size};
   }finally{await rm(work,{recursive:true,force:true});}
 }
