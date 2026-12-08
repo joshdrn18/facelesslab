@@ -13,7 +13,7 @@ export function parallaxGraph({width,height,fps,frames,mode='cinematic',directio
   const easing=n=>{const p='min(1,max(0,('+n+')/'+Math.max(1,frames-1)+'))';return '('+p+'*'+p+'*'+p+'*(10-15*'+p+'+6*'+p+'*'+p+'))';};
   const back=easing('n'),front=easing('n-1');
   const dx=(sign*sw*.006*amount).toFixed(6),dy=(sh*.0015*amount).toFixed(6);
-  const fx=(sign*sw*.026*amount).toFixed(6),fy=(sh*.004*amount).toFixed(6);
+  const fx=(sign*sw*.034*amount).toFixed(6),fy=(sh*.004*amount).toFixed(6);
   // Full-resolution authored alpha is preserved. Oversampling limits integer
   // overlay/crop stepping to a half output pixel before Lanczos resampling.
   const graph="[0:v]scale="+bw+":"+bh+":force_original_aspect_ratio=increase:flags=lanczos,crop="+bw+":"+bh+",format=yuv444p,crop="+sw+":"+sh+":x='(in_w-out_w)/2-("+dx+")*("+back+"-0.5)':y='(in_h-out_h)/2-("+dy+")*("+back+"-0.5)':exact=1,setsar=1[bg];"+
