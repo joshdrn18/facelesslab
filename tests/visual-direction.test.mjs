@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { visualBrief,imageMime,imageFingerprint,lockCharacterDNA,characterContinuitySnapshot,validCharacterReferenceKey,readCharacterReference,exactGroupReference,balancedCastPrompt } from '../src/index.js';
+import { visualBrief,imageMime,imageFingerprint,lockCharacterDNA,characterContinuitySnapshot,validCharacterReferenceKey,readCharacterReference,exactGroupReference,balancedCastPrompt,portraitInput,imageDimensions,validatePortraitImage } from '../src/index.js';
 test('critical composition rules and actual action survive long character bible',()=>{
  const b=visualBrief({project:{style:'anime'},script:{character_bible:'lore '.repeat(2000),characters:[{name:'Kenji',id:'kenji',visual_identity:'black hair',signature_outfit:'blue jacket'}]},scene:{visual_prompt:'Wide shot of Kenji crossing the station. '+'detail '.repeat(1000),voiceover:'Kenji crosses the station.'},sceneIndex:0,continuation:{ending_state:'The station is dark.'}});
  assert.ok(b.prompt.length<=1700);
@@ -93,4 +93,23 @@ test('group reference selection requires exact visible cast, valid content hash,
  const ref=exactGroupReference([...invalid,make(parent,['kenji','aya'])],characters,'owner',[current,parent],2,current);
  assert.equal(ref.project_id,parent);assert.equal(ref.sha256,hash);
  assert.deepEqual(ref.character_ids,['aya','kenji']);
+});
+
+test('portrait generation explicitly requests a native 9:16 canvas',()=>{
+ const input=portraitInput('Original anime scene');
+ assert.equal(input.width,576);assert.equal(input.height,1024);
+ assert.equal(input.width/input.height,9/16);
+ assert.equal(input.num_steps,20);
+});
+test('portrait validator accepts supported image headers and refuses square or malformed outputs',()=>{
+ const png=(w,h)=>{const b=new Uint8Array(40);b.set([137,80,78,71,13,10,26,10]);b.set([73,72,68,82],12);const v=new DataView(b.buffer);v.setUint32(16,w);v.setUint32(20,h);return b;};
+ assert.deepEqual(validatePortraitImage(png(576,1024)),{width:576,height:1024});
+ assert.deepEqual(validatePortraitImage(png(720,1280)),{width:720,height:1280});
+ assert.throws(()=>validatePortraitImage(png(1024,1024)),/native 9:16/);
+ assert.throws(()=>validatePortraitImage(png(768,1344)),/native 9:16/);
+ assert.throws(()=>validatePortraitImage(new Uint8Array(40)));
+ const jpg=new Uint8Array(40);jpg.set([255,216,255,192,0,17,8,4,0,2,64],0);jpg.set([255,217],38);
+ assert.deepEqual(imageDimensions(jpg),{width:576,height:1024});
+ const webp=new Uint8Array(40);webp.set([82,73,70,70,32,0,0,0,87,69,66,80,86,80,56,88,10,0,0,0]);webp.set([63,2,0,255,3,0],24);
+ assert.deepEqual(validatePortraitImage(webp),{width:576,height:1024});
 });
