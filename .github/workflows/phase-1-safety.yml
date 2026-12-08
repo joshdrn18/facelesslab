@@ -1,11 +1,11 @@
 name: FacelessLab Phase 1 Safety Tests
 on:
   push:
-    branches: ['upgrade/phase-1-safety']
-    paths: ['src/**', 'public/index.html', 'tests/**', 'migrations/**', 'scripts/native-cinematic-render.mjs', 'scripts/scene-parallax.mjs', 'scripts/scene-grading.mjs', 'scripts/scene-atmosphere.mjs', 'scripts/scene-transitions.mjs', 'scripts/scene-composition.mjs', 'scripts/scene-similarity.mjs', 'scripts/speech-timeline.mjs', 'scripts/media-quality-inspector.mjs', 'scripts/visual-temporal-qc.mjs', 'scripts/render-saved-episode.mjs', 'scripts/auto-produce.mjs', '.github/workflows/auto-production.yml', '.github/workflows/phase-1-safety.yml']
+    branches: [main, 'upgrade/phase-1-safety']
+    paths: ['src/**', 'public/index.html', 'tests/**', 'migrations/**', 'scripts/**', '.github/workflows/auto-production.yml', '.github/workflows/phase-1-safety.yml']
   pull_request:
     branches: [main]
-    paths: ['src/**', 'public/index.html', 'tests/**', 'migrations/**', 'scripts/native-cinematic-render.mjs', 'scripts/scene-parallax.mjs', 'scripts/scene-grading.mjs', 'scripts/scene-atmosphere.mjs', 'scripts/scene-transitions.mjs', 'scripts/scene-composition.mjs', 'scripts/scene-similarity.mjs', 'scripts/speech-timeline.mjs', 'scripts/media-quality-inspector.mjs', 'scripts/visual-temporal-qc.mjs', 'scripts/render-saved-episode.mjs', 'scripts/auto-produce.mjs', '.github/workflows/auto-production.yml', '.github/workflows/phase-1-safety.yml']
+    paths: ['src/**', 'public/index.html', 'tests/**', 'migrations/**', 'scripts/**', '.github/workflows/auto-production.yml', '.github/workflows/phase-1-safety.yml']
 permissions:
   contents: read
 concurrency:
@@ -14,7 +14,7 @@ concurrency:
 jobs:
   offline-tests:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -23,15 +23,27 @@ jobs:
       - name: Check Worker syntax
         run: node --check src/index.js
       - name: Run offline safety and SQLite regression tests
-        run: node --test tests/phase-1-safety.test.mjs tests/publish-reconciliation.test.mjs tests/text-provider-registry.test.mjs tests/script-quality.test.mjs tests/visual-direction.test.mjs tests/content-intelligence.test.mjs tests/public-research.test.mjs tests/editorial-backlog.test.mjs tests/publish-recovery-control.test.mjs tests/pilot-deadline.test.mjs tests/command-center.test.mjs tests/performance-learning.test.mjs tests/learning-memory.test.mjs tests/multi-channel.test.mjs tests/release-integration.test.mjs
+        run: node --test tests/phase-1-safety.test.mjs tests/publish-reconciliation.test.mjs tests/text-provider-registry.test.mjs tests/script-quality.test.mjs tests/visual-direction.test.mjs tests/content-intelligence.test.mjs tests/public-research.test.mjs tests/editorial-backlog.test.mjs tests/publish-recovery-control.test.mjs tests/pilot-deadline.test.mjs tests/command-center.test.mjs tests/performance-learning.test.mjs tests/learning-memory.test.mjs tests/multi-channel.test.mjs tests/release-integration.test.mjs tests/pronunciation.test.js
 
       - name: Verify native media tools
+        timeout-minutes: 6
         run: |
           if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
-            sudo apt-get update -q
-            sudo apt-get install -y ffmpeg
+            # Regional EC2 mirrors stalled several prior runs. Use the canonical
+            # Ubuntu archive, retaining the distro's signed package verification.
+            for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list; do
+              if [ -f "$f" ]; then
+                sudo sed -i -E 's@https?://[a-z0-9-]+\.ec2\.archive\.ubuntu\.com/ubuntu@https://archive.ubuntu.com/ubuntu@g' "$f"
+              fi
+            done
+            sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update -q
+            sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends ffmpeg
           fi
+          ffmpeg -version
+          ffprobe -version
           ffmpeg -hide_banner -filters | grep -E '[[:space:]]ass[[:space:]]'
+          ffmpeg -hide_banner -filters | grep -E '[[:space:]]ebur128[[:space:]]'
+          ffmpeg -hide_banner -filters | grep -E '[[:space:]]sidechaincompress[[:space:]]'
       - name: Run offline cinematic render tests
         run: |
           node --check scripts/auto-produce.mjs
