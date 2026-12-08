@@ -95,11 +95,23 @@ test('group reference selection requires exact visible cast, valid content hash,
  assert.deepEqual(ref.character_ids,['aya','kenji']);
 });
 
-test('portrait generation explicitly requests a native 9:16 canvas',()=>{
+test('Klein multipart generation explicitly requests a native 9:16 canvas',async()=>{
  const input=portraitInput('Original anime scene');
- assert.equal(input.width,576);assert.equal(input.height,1024);
- assert.equal(input.width/input.height,9/16);
- assert.equal(input.num_steps,20);
+ const form=await new Response(input.multipart.body,{headers:{'content-type':input.multipart.contentType}}).formData();
+ assert.equal(form.get('width'),'576');assert.equal(form.get('height'),'1024');
+ assert.equal(form.get('prompt'),'Original anime scene');
+ assert.equal(form.get('steps'),null);
+ const png=new Uint8Array(40);png.set([137,80,78,71,13,10,26,10]);png.set([73,72,68,82],12);
+ const view=new DataView(png.buffer);view.setUint32(16,448);view.setUint32(20,448);
+ const reference=portraitInput('Character scene',[png,png]);
+ const multi=await new Response(reference.multipart.body,{headers:{'content-type':reference.multipart.contentType}}).formData();
+ assert.equal(multi.get('input_image_0').size,40);
+ assert.equal(multi.get('input_image_1').size,40);
+ assert.throws(()=>portraitInput('Too many',Array(5).fill(png)));
+ view.setUint32(16,1024);assert.throws(()=>portraitInput('Oversized',[png]));
+ const portrait=portraitInput('Reference',[],true);
+ const square=await new Response(portrait.multipart.body,{headers:{'content-type':portrait.multipart.contentType}}).formData();
+ assert.equal(square.get('width'),'448');assert.equal(square.get('height'),'448');
 });
 test('portrait validator accepts supported image headers and refuses square or malformed outputs',()=>{
  const png=(w,h)=>{const b=new Uint8Array(40);b.set([137,80,78,71,13,10,26,10]);b.set([73,72,68,82],12);const v=new DataView(b.buffer);v.setUint32(16,w);v.setUint32(20,h);return b;};
