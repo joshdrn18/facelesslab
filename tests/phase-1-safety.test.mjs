@@ -112,11 +112,11 @@ test("rejects inconsistent R2 voice checkpoint without automatic inference", asy
   assert.deepEqual(c.counts(),{inferenceCalls:0,acks:1});
 });
 
-import {prepareNarration,voiceDirectionPlan} from "../src/voice-direction.js";
+import {prepareNarration,voiceDirectionPlan,planEmotionDirection} from "../src/voice-direction.js";
 test("voice direction normalizes punctuation without changing narration words or decimal values",()=>{
  const p=prepareNarration("Dr. Kai’s pulse reached 98.5.  He stopped—then ran.\r\n“Go,” she said.");
  assert.equal(p.text,"Dr. Kai's pulse reached 98.5. He stopped, then ran.\n\"Go,\" she said.");
- assert.equal(p.profile,"voice-direction-v1");
+ assert.equal(p.profile,"voice-direction-v2");
  assert.equal(p.metrics.sentence_count,3);
  assert.ok(!p.warnings.includes("UNSUPPORTED_STAGE_DIRECTION"));
 });
@@ -134,4 +134,20 @@ test("voice direction retains the existing low-cost single-request voice",()=>{
  assert.equal(plan.speaker,"luna");
  assert.equal(plan.encoding,"mp3");
  assert.equal(plan.source_characters,plan.text.length);
+});
+
+test("emotion direction honors allowed scene hints and infers conservative defaults",()=>{
+ const plan=planEmotionDirection([{scene:1,voiceover:"What was behind the gate?"},{scene:2,emotion:"tension",voiceover:"He waited."},{scene:3,voiceover:"She sprinted down the corridor."},{scene:4,voiceover:"They were finally safe."},{scene:5,emotion:"unsupported command",voiceover:"They slept."}]);
+ assert.deepEqual(plan.scenes.map(s=>s.emotion),["curiosity","tension","action","relief","neutral"]);
+ assert.equal(plan.scenes[1].source,"script");
+ assert.equal(plan.provider_prosody_control,false);
+ assert.deepEqual(plan.warnings,[]);
+});
+test("sustained high intensity is flagged without modifying spoken narration",()=>{
+ const scenes=Array.from({length:5},(_,i)=>({scene:i+1,emotion:"action",voiceover:"He charged."}));
+ const raw=scenes.map(s=>s.voiceover).join(" ");
+ const p=voiceDirectionPlan({narration:raw,scenes});
+ assert.equal(p.text,raw);
+ assert.ok(p.emotion_direction.warnings.includes("SUSTAINED_HIGH_INTENSITY_DIRECTION"));
+ assert.equal(p.emotion_direction.scenes.length,5);
 });
