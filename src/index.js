@@ -827,6 +827,36 @@ function publicResearchRows(items,now=Date.now()){
  }
  return rows.slice(0,15);
 }
+function summarizePublicResearch(videos,now=Date.now()){
+ const unique=new Map();
+ for(const v of Array.isArray(videos)?videos:[]){
+  const published=Date.parse(v?.published_at),age=(now-published)/86400000;
+  if(!v?.video_id||unique.has(v.video_id)||!Number.isFinite(age)||age<1||!Number.isFinite(v.views)||v.views<0)continue;
+  unique.set(v.video_id,{...v,age_days:age,views_per_day:v.views/age});
+ }
+ const rows=[...unique.values()];
+ const median=values=>{if(!values.length)return null;const s=[...values].sort((a,b)=>a-b),i=Math.floor(s.length/2);return s.length%2?s[i]:(s[i-1]+s[i])/2;};
+ const round=n=>Number(n.toFixed(2));
+ const baseline=median(rows.map(v=>v.views_per_day));
+ const ranked=rows.map(v=>({video_id:v.video_id,title:v.title,channel_id:v.channel_id||null,age_days:round(v.age_days),views_per_day:round(v.views_per_day),relative_to_sample:rows.length>=3&&baseline>0?round(v.views_per_day/baseline):null})).sort((a,b)=>b.views_per_day-a.views_per_day||a.video_id.localeCompare(b.video_id));
+ const channels=new Map(),topics=new Map();
+ const stop=new Set(['the','and','with','from','this','that','shorts','short','video','part','episode','anime','story','official','viral','new','for','you','your','how','what','when','why','yang','dan','dari','untuk','ini','itu','dengan']);
+ for(const v of rows){
+  const id=String(v.channel_id||'').trim();
+  if(!id)continue;
+  if(!channels.has(id))channels.set(id,{channel_id:id,channel_title:v.channel_title||null,rows:[]});
+  channels.get(id).rows.push(v);
+  const words=new Set((String(v.title||'').normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu)||[]).filter(w=>w.length>=4&&!stop.has(w)&&!/^\d+$/.test(w)));
+  for(const term of words){
+   if(!topics.has(term))topics.set(term,{term,ids:new Set(),channels:new Set(),rates:[]});
+   const t=topics.get(term);t.ids.add(v.video_id);t.channels.add(id);t.rates.push(v.views_per_day);
+  }
+ }
+ const channelRows=[...channels.values()].map(ch=>({channel_id:ch.channel_id,channel_title:ch.channel_title,sample_videos:ch.rows.length,median_views_per_day:round(median(ch.rows.map(v=>v.views_per_day)))})).sort((a,b)=>b.sample_videos-a.sample_videos||b.median_views_per_day-a.median_views_per_day);
+ const terms=[...topics.values()].filter(t=>t.channels.size>=2&&t.ids.size>=2).map(t=>({term:t.term,sample_videos:t.ids.size,distinct_channels:t.channels.size,median_views_per_day:round(median(t.rates))})).sort((a,b)=>b.distinct_channels-a.distinct_channels||b.sample_videos-a.sample_videos||b.median_views_per_day-a.median_views_per_day||a.term.localeCompare(b.term)).slice(0,10);
+ return {profile:'public-research-signals-v2',eligible_videos:rows.length,excluded_videos:Math.max(0,(Array.isArray(videos)?videos.length:0)-rows.length),distinct_channels:channels.size,median_views_per_day:baseline===null?null:round(baseline),ranked_videos:ranked,channel_samples:channelRows,recurring_title_terms:terms,confidence:rows.length>=5&&channels.size>=3?'moderate':'limited',limitations:'Lifetime views divided by age is an average, not measured recent velocity or growth. This small view-sorted search sample cannot establish market saturation, channel-wide performance, or a trending topic. Recurring terms are lexical research leads only. Videos younger than 24 hours are excluded from rate comparisons.'};
+}
+
 async function reserveResearchRun(env,now=new Date()){
  const date=researchQuotaDate(now);
  await env.DB.prepare("INSERT OR IGNORE INTO youtube_research_budget (quota_date) VALUES (?)").bind(date).run();
@@ -857,7 +887,7 @@ async function runPublicResearch(env,input,fetcher=fetch,now=new Date()){
  const ids=[...new Set(search.map(v=>String(v?.id?.videoId||"")).filter(id=>/^[A-Za-z0-9_-]{11}$/.test(id)))].slice(0,15);
  const details=ids.length?await request("videos",{part:"snippet,statistics,contentDetails",id:ids.join(",")}):[];
  const videos=publicResearchRows(details.filter(v=>ids.includes(v.id)),now.getTime()).filter(v=>Date.parse(v.published_at)>=Date.parse(since));
- return {source:"youtube_data_api_public_search",query:query.query,days:query.days,checked_at:now.toISOString(),quota_date:quotaDate,daily_research_cap:RESEARCH_DAILY_CAP,videos,limitations:"Search sample ordered by YouTube viewCount, not a comprehensive trend ranking. Duration <=180 seconds does not establish Shorts classification. Public lifetime counts do not reveal private retention, watch time or actual virality."};
+ return {source:"youtube_data_api_public_search",query:query.query,days:query.days,checked_at:now.toISOString(),quota_date:quotaDate,daily_research_cap:RESEARCH_DAILY_CAP,videos,signals:summarizePublicResearch(videos,now.getTime()),limitations:"Search sample ordered by YouTube viewCount, not a comprehensive trend ranking. Duration <=180 seconds does not establish Shorts classification. Public lifetime counts do not reveal private retention, watch time or actual virality."};
 }
 
 function topicKey(value){
@@ -3316,7 +3346,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, calendarInput, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot, selectSocialConnection };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, calendarInput, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot, selectSocialConnection };
 
 export default {
   async queue(batch, env) {
