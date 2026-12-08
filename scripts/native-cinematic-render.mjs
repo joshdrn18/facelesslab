@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { inspectSceneSimilarity } from './scene-similarity.mjs';
 import { validatedCueWords,speechAlignedWeights } from './speech-timeline.mjs';
 
-export const RENDER_PROFILE = 'native-cinematic-v8';
+export const RENDER_PROFILE = 'native-cinematic-v9';
 // Resolve a bounded camera vocabulary from the storyboard, never raw filter text.
 export function sceneDirection(scene,index){
  const hint=String(scene?.camera_direction||'').toLowerCase().trim();
@@ -59,17 +59,18 @@ export function cameraFilter(width,height,fps,frames,index,mode='cinematic',dire
   const strength={gentle:.035,cinematic:.065,dynamic:.10}[mode];
   if(!strength)throw Error('Unsupported motion mode');
   const p='min(1,max(0,on/'+Math.max(1,frames-1)+'))';
-  const ease='('+p+'*'+p+'*(3-2*'+p+'))';
-  const x='(iw-iw/zoom)',y='(ih-ih/zoom)';
+  // Quintic easing with zero acceleration and velocity at both endpoints.
+  const ease='('+p+'*'+p+'*'+p+'*(10-15*'+p+'+6*'+p+'*'+p+'))';
   const shot=({push:0,'track-left':1,pull:2,'track-right':3})[direction]??index%4;
-  const z=shot===0?'1.04+'+strength+'*'+ease:shot===2?(1.04+strength)+'-'+strength+'*'+ease:String(1.08+strength*.35);
-  const cx=x+'*(0.5'+(shot===1?'-0.16*'+ease:shot===3?'+0.16*'+ease:'')+')';
-  const cy=y+'*(0.5'+(shot===1?'+0.07*'+ease:shot===3?'-0.07*'+ease:'')+')';
-  // Oversample the working canvas and use full chroma sampling before motion.
-  // This reduces visible integer crop and chroma-grid stepping without interpolating adjacent scenes.
-  const factor=width===1080?3:4,sw=width*factor,sh=height*factor;
-  return 'scale='+sw+':'+sh+':force_original_aspect_ratio=increase:flags=bicubic,crop='+sw+':'+sh+',format=yuv444p'+
-    ",zoompan=z='"+z+"':x='"+cx+"':y='"+cy+"':d="+frames+':s='+width+'x'+height+':fps='+fps+',setsar=1';
+  const amount=Math.min(strength,Math.max(.008,frames/fps*.018));
+  const z=shot===0?'(1.04+'+amount+'*'+ease+')':shot===2?'('+(1.04+amount)+'-'+amount+'*'+ease+')':String(1.08+amount*.35);
+  const x='(W-W/'+z+')*(0.5'+(shot===1?'-0.16*'+ease:shot===3?'+0.16*'+ease:'')+')';
+  const y='(H-H/'+z+')*(0.5'+(shot===1?'+0.07*'+ease:shot===3?'-0.07*'+ease:'')+')';
+  const right='('+x+'+W/'+z+')',bottom='('+y+'+H/'+z+')';
+  // Continuous fractional source coordinates, cubic interpolation. Unlike zoompan,
+  // the crop window is not rounded to an integer pixel before resampling.
+  return 'scale='+width+':'+height+':force_original_aspect_ratio=increase:flags=lanczos,crop='+width+':'+height+',format=yuv444p'+
+    ",perspective=x0='"+x+"':y0='"+y+"':x1='"+right+"':y1='"+y+"':x2='"+x+"':y2='"+bottom+"':x3='"+right+"':y3='"+bottom+"':sense=source:eval=frame:interpolation=cubic,setsar=1,fps="+fps;
 }
 function assTime(seconds){
   const ticks=Math.max(0,Math.round(seconds*100));
@@ -144,8 +145,7 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
       // Both halves fit inside allocated frames, preserving the audio timeline.
       if(fade>0&&i>0&&sceneDirection(scenes[i-1],i-1).transition==='dip')filter+=',fade=t=in:s=0:n='+fade;
       if(fade>0&&i<scenes.length-1&&direction.transition==='dip')filter+=',fade=t=out:s='+(frames[i]-fade-1)+':n='+fade;
-      const args=['-threads','1'];
-      if(motion==='off'||direction.shot==='hold')args.push('-loop','1','-framerate',String(fps));
+      const args=['-threads','1','-loop','1','-framerate',String(fps)];
       args.push('-i',image,'-vf',filter,'-filter_threads','1','-frames:v',String(frames[i]),'-an','-c:v','libx264','-threads','2','-preset','fast','-crf','19','-pix_fmt','yuv420p','-r',String(fps),segment);
       ffmpeg(args,work);
       list.push("file '"+segment+"'");
