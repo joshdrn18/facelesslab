@@ -42,6 +42,7 @@ jobs:
             return r.json();
           };
           const auth=async(path,body)=>{
+            if(!['/api/auth/login','/api/auth/logout'].includes(path))throw Error('Mutation blocked in render test');
             const r=await fetch(base+path,{method:'POST',headers:{'content-type':'application/json',...(token?{authorization:'Bearer '+token}:{})},body:JSON.stringify(body),signal:AbortSignal.timeout(30000)});
             if(!r.ok)throw Error('Session operation failed HTTP '+r.status);
             return r.json();
@@ -50,7 +51,9 @@ jobs:
             token=(await auth('/api/auth/login',{email:process.env.FACELESSLAB_EMAIL,password:process.env.FACELESSLAB_PASSWORD})).token;
             if(!token)throw Error('Login failed');
             const health=await get('/api/admin/publishing/health');
-            if(health.paused!==true)throw Error('Release publishing hold missing');
+            if(health.pilot_deadline_protection!==true)throw Error('Publishing protection unavailable');
+            // This workflow cannot enqueue publishing or inference: only auth POSTs and GETs below.
+            console.log('Read-only saved media test; publishing pause state: '+Boolean(health.paused));
             const project=(await get('/api/projects')).projects?.find(p=>p.id===id&&Number(p.episode_number)===21);
             if(!project)throw Error('Expected saved Part 21 not found');
             const root='/api/projects/'+id;
