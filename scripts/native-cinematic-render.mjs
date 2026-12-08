@@ -92,6 +92,29 @@ function assTime(seconds){
   const ticks=Math.max(0,Math.round(seconds*100));
   return Math.floor(ticks/360000)+':'+String(Math.floor(ticks/6000)%60).padStart(2,'0')+':'+String(Math.floor(ticks/100)%60).padStart(2,'0')+'.'+String(ticks%100).padStart(2,'0');
 }
+export function captionLayout(words, maxColumns=26){
+ const safe=words.map(w=>String(w).replace(/[{}\\]/g,' ').replace(/\s+/g,' ').trim());
+ const length=s=>[...s].reduce((n,ch)=>n+(/[MW@%]/.test(ch)?1.4:/[ilI.,'!]/.test(ch)?.55:1),0);
+ const total=length(safe.join(' '));
+ let split=-1,best=Infinity;
+ if(total>maxColumns&&safe.length>1){
+  for(let i=1;i<safe.length;i++){
+   const left=length(safe.slice(0,i).join(' ')),right=length(safe.slice(i).join(' '));
+   const score=Math.max(left,right)+Math.abs(left-right)*.2;
+   if(score<best){best=score;split=i;}
+  }
+ }
+ const maxLine=split<0?total:Math.max(length(safe.slice(0,split).join(' ')),length(safe.slice(split).join(' ')));
+ const scale=Math.max(55,Math.min(100,Math.floor(100*maxColumns/Math.max(1,maxLine))));
+ return {words:safe,split,scale};
+}
+export function formatCaptionLayout(layout,active=-1){
+ const chunks=layout.words.map((word,i)=>{
+  const formatted=i===active?'{\\c&H00D7FF&}'+word+'{\\c&HFFFFFF&}':word;
+  return (i===0?'':i===layout.split?'\\N':' ')+formatted;
+ });
+ return (layout.scale<100?'{\\fscx'+layout.scale+'\\fscy'+layout.scale+'}':'')+chunks.join('');
+}
 export function buildCaptionAss(cues,duration,width,height){
   if(!Array.isArray(cues)||!cues.length||cues.length>500)throw Error('Invalid caption cues');
   const font=Math.round(width*.053),margin=Math.round(height*.20);
@@ -108,12 +131,12 @@ export function buildCaptionAss(cues,duration,width,height){
     if(words){
       const cleaned=words.map(w=>w.text.replace(/[{}\\]/g,' ').replace(/\s+/g,' ').trim());
       // Stable phrase layout throughout the cue; only the current word changes color.
-      const plain=cleaned.join(' ');
+      const layout=captionLayout(cleaned),plain=formatCaptionLayout(layout);
       const events=[];let cursor=start;
       for(let i=0;i<words.length;i++){
         const a=Math.max(cursor,words[i].start),b=Math.min(end,words[i].end);
         if(a-cursor>=.01)events.push(line(cursor,a,plain));
-        if(b-a>=.01)events.push(line(a,b,cleaned.map((w,j)=>i===j?'{\\c&H00D7FF&}'+w+'{\\c&HFFFFFF&}':w).join(' ')));
+        if(b-a>=.01)events.push(line(a,b,formatCaptionLayout(layout,i)));
         cursor=Math.max(cursor,b);
       }
       if(end-cursor>=.01)events.push(line(cursor,end,plain));
@@ -122,8 +145,7 @@ export function buildCaptionAss(cues,duration,width,height){
     const animation=fade>=15?'{\\fad('+fade+','+fade+')}':'';
     const parts=text.split(' ');
     const emphasis=parts.length>=3?parts.findIndex(w=>w.length>=6):-1;
-    if(emphasis>=0)parts[emphasis]='{\\c&H00D7FF&}'+parts[emphasis]+'{\\c&HFFFFFF&}';
-    return line(start,end,animation+parts.join(' '));
+    return line(start,end,animation+formatCaptionLayout(captionLayout(parts),emphasis));
   }).filter(Boolean);
   if(!rows.length)throw Error('No usable caption cues');
   return header+rows.join('\n')+'\n';
