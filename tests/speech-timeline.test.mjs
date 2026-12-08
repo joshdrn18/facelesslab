@@ -20,3 +20,9 @@ test('real word highlights follow measured starts and ends',()=>{
  assert.match(ass,/Dialogue: 0,0:00:00.40,0:00:01.00/);
  assert.ok(ass.includes(String.raw`{\c&H00D7FF&}The{\c&HFFFFFF&}`));
 });
+
+test('multiword canonical alias retains verified timing without invented internal boundaries',()=>{
+ const grouped=[{start:0,end:2,text:'Dark Knight rises',words:[{word:'Dark Knight',start:.1,end:.9},{word:'rises',start:1,end:1.8}]},{start:2,end:4,text:'The gate opens',words:[{word:'The',start:2.1,end:2.3},{word:'gate',start:2.4,end:2.8},{word:'opens',start:3,end:3.8}]}];
+ assert.deepEqual(speechAlignedWeights([{voiceover:'Dark Knight rises'},{voiceover:'The gate opens'}],grouped,4),[1.95,2.05]);
+ assert.equal(speechAlignedWeights([{voiceover:'Dark'},{voiceover:'Knight rises The gate opens'}],grouped,4),null);
+});
