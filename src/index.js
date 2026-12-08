@@ -472,19 +472,25 @@ function lockCharacterDNA(script,continuation){
  const locked=new Map(),names=new Set(),warnings=[];
  for(const c of prior){const name=c.name.toLowerCase();if(!locked.has(c.id)&&!names.has(name)){locked.set(c.id,c);names.add(name);}}
  const generated=(Array.isArray(script?.characters)?script.characters:[]).slice(0,8).map(normalizeCharacterDNA).filter(c=>c.name&&c.visual_identity);
- const seen=new Set();
+ const seen=new Set(),aliases=new Map();
  for(const c of generated){
   const previous=locked.get(c.id)||[...locked.values()].find(p=>p.name.toLowerCase()===c.name.toLowerCase());
   if(previous){
-   seen.add(previous.id);
+   seen.add(previous.id);aliases.set(c.id,previous.id);
    if(["id","name","visual_identity","signature_outfit","distinctive_features"].some(k=>c[k]!==previous[k]))warnings.push({code:"ESTABLISHED_DNA_RESTORED",id:previous.id});
    continue;
   }
   if(locked.size>=8){warnings.push({code:"CAST_CAP_REACHED",id:c.id});continue;}
-  locked.set(c.id,c);names.add(c.name.toLowerCase());seen.add(c.id);
+  locked.set(c.id,c);names.add(c.name.toLowerCase());seen.add(c.id);aliases.set(c.id,c.id);
  }
  for(const c of prior)if(!seen.has(c.id))warnings.push({code:"ESTABLISHED_CAST_RETAINED",id:c.id});
- return {characters:[...locked.values()],report:{version:CHARACTER_DNA_VERSION,locked_count:prior.length,cast_count:locked.size,warnings}};
+ const scenes=(Array.isArray(script?.scenes)?script.scenes:[]).map(scene=>{
+  if(!Array.isArray(scene?.character_ids))return scene;
+  const ids=[...new Set(scene.character_ids.filter(v=>typeof v==='string').map(id=>aliases.get(id)||id).filter(id=>locked.has(id)))].slice(0,5);
+  if(scene.character_ids.length&&!ids.length){warnings.push({code:'UNKNOWN_SCENE_CAST',scene:Number(scene.scene)||null});const {character_ids,...rest}=scene;return rest;}
+  return {...scene,character_ids:ids};
+ });
+ return {characters:[...locked.values()],scenes,report:{version:CHARACTER_DNA_VERSION,locked_count:prior.length,cast_count:locked.size,warnings}};
 }
 
 const VISUAL_DIRECTION_VERSION="visual-director-v6";
@@ -492,7 +498,8 @@ function visualBrief({project,script,scene,sceneIndex,continuation,previousScene
  const clean=(v,n)=>String(v||"").replace(/\s+/g," ").trim().slice(0,n);
  const anime=String(project?.style||"").toLowerCase()==="anime";
  const words=normalizedWords(String(scene?.voiceover||"")+" "+String(scene?.visual_prompt||"")).join(" ");
- const explicitIds=Array.isArray(scene?.character_ids)?new Set(scene.character_ids.filter(v=>typeof v==="string").slice(0,8)):null;
+ const availableIds=new Set((Array.isArray(script?.characters)?script.characters:[]).map(c=>c?.id));
+ const explicitIds=Array.isArray(scene?.character_ids)&&(!scene.character_ids.length||scene.character_ids.some(id=>availableIds.has(id)))?new Set(scene.character_ids.filter(v=>availableIds.has(v)).slice(0,8)):null;
  const sceneCharacters=(Array.isArray(script?.characters)?script.characters:[]).filter(c=>{
   if(explicitIds)return explicitIds.has(c?.id);
   const name=normalizedWords(c?.name).join(" ");
@@ -877,6 +884,7 @@ async function processScriptQueueMessage(message, env) {
   const result=await generateScriptWithProviders(env,project,continuation),script=result.script;
   const dna=lockCharacterDNA(script,continuation);
   script.characters=dna.characters;
+  if(Array.isArray(script.scenes))script.scenes=dna.scenes;
   script._character_dna=dna.report;
   if(!script||typeof script!=="object"||!Array.isArray(script.scenes)||!script.narration)throw new Error("AI response is missing required script fields.");
   await env.DB.prepare("UPDATE generations SET status='completed',output_json=?,error_message=NULL,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(JSON.stringify({...script,_quality:result.quality,_provider:result.provider,_provider_type:"external-api",_model:result.model}),generationId,userId).run();
@@ -2541,6 +2549,7 @@ async function handle(request, env) {
         referenceSource="individual_character_reference";
         selectedCharacterReferenceId=sceneCharacters[0].id;
       }
+      if(Array.isArray(scene.character_ids)&&scene.character_ids.length===0){referenceObjectKey=null;referenceSource=null;selectedCharacterReferenceId=null;}
       if(referenceObjectKey&&!String(referenceObjectKey).startsWith("users/"+user.id+"/projects/"))return json({ok:false,error:"Invalid visual reference ownership."},403);
       const generationId=crypto.randomUUID();
       const preferredModel=referenceObjectKey?"@cf/runwayml/stable-diffusion-v1-5-img2img":"@cf/black-forest-labs/flux-1-schnell";
@@ -2589,7 +2598,7 @@ async function handle(request, env) {
         // Scene one becomes the persistent character-reference frame. Reuse it instead of
         // generating an extra portrait, keeping image-generation cost and storage low.
         const characterReferenceObjectKey=referenceObjectKey||objectKey;
-        const output={object_key:objectKey,mime_type:mimeType,bytes:bytes.byteLength,content_sha256:contentHash,visual_direction_version:visualDirectionVersion,camera_hint:shotHint,character_ids:sceneCharacters.map(c=>c.id).filter(Boolean),provider:"cloudflare-workers-ai",model:actualModel,scene_number:sceneNumber,prompt,continuity_mode:continuityMode,reference_source:referenceSource,reference_object_key:referenceObjectKey,reference_strength:referenceStrength,character_reference_object_key:characterReferenceObjectKey,character_reference_source:referenceSource==="individual_character_reference"?"individual_character_reference":referenceObjectKey?"reused_existing_anchor":"scene_1_anchor",character_reference_id:selectedCharacterReferenceId,continuity_fallback_error:continuityFallback};
+        const output={object_key:objectKey,mime_type:mimeType,bytes:bytes.byteLength,content_sha256:contentHash,visual_direction_version:visualDirectionVersion,camera_hint:shotHint,character_ids:sceneCharacters.map(c=>c.id).filter(Boolean),character_dna_version:CHARACTER_DNA_VERSION,provider:"cloudflare-workers-ai",model:actualModel,scene_number:sceneNumber,prompt,continuity_mode:continuityMode,reference_source:referenceSource,reference_object_key:referenceObjectKey,reference_strength:referenceStrength,character_reference_object_key:characterReferenceObjectKey,character_reference_source:referenceSource==="individual_character_reference"?"individual_character_reference":referenceObjectKey?"reused_existing_anchor":"scene_1_anchor",character_reference_id:selectedCharacterReferenceId,continuity_fallback_error:continuityFallback};
         await env.DB.prepare("UPDATE generations SET status='completed',output_json=?,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(JSON.stringify(output),generationId,user.id).run();
         return json({ok:true,generation_id:generationId,visual:{generation_id:generationId,...output}},201);      }catch(error){
         await env.DB.prepare("UPDATE generations SET status='failed',error_message=?,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(String(error.message||error).slice(0,500),generationId,user.id).run();
