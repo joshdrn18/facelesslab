@@ -14,7 +14,7 @@ concurrency:
 jobs:
   offline-tests:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -26,18 +26,19 @@ jobs:
         run: node --test tests/phase-1-safety.test.mjs tests/publish-reconciliation.test.mjs tests/text-provider-registry.test.mjs tests/script-quality.test.mjs tests/visual-direction.test.mjs tests/content-intelligence.test.mjs tests/public-research.test.mjs tests/editorial-backlog.test.mjs tests/publish-recovery-control.test.mjs tests/pilot-deadline.test.mjs tests/command-center.test.mjs tests/performance-learning.test.mjs tests/learning-memory.test.mjs tests/multi-channel.test.mjs tests/release-integration.test.mjs tests/pronunciation.test.js
 
       - name: Verify native media tools
-        timeout-minutes: 6
+        timeout-minutes: 10
         run: |
           if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
-            # Regional EC2 mirrors stalled several prior runs. Use the canonical
-            # Ubuntu archive, retaining the distro's signed package verification.
-            for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list; do
-              if [ -f "$f" ]; then
-                sudo sed -i -E 's@https?://[a-z0-9-]+\.ec2\.archive\.ubuntu\.com/ubuntu@https://archive.ubuntu.com/ubuntu@g' "$f"
-              fi
-            done
-            sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update -q
-            sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends ffmpeg
+            # Isolate signed Ubuntu sources from runner-managed mirror lists.
+            # Both apt update and install must use the same explicit sources.
+            sources="$RUNNER_TEMP/facelesslab-ubuntu.list"
+            printf '%s\n' \
+              'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble main universe' \
+              'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble-updates main universe' \
+              'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://security.ubuntu.com/ubuntu noble-security main universe' > "$sources"
+            apt_opts=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=- -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15)
+            sudo apt-get "${apt_opts[@]}" update -q
+            sudo apt-get "${apt_opts[@]}" install -y --no-install-recommends ffmpeg
           fi
           ffmpeg -version
           ffprobe -version
