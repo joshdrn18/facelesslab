@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { visualBrief,imageMime,imageFingerprint,lockCharacterDNA,characterContinuitySnapshot,validCharacterReferenceKey,readCharacterReference } from '../src/index.js';
+import { visualBrief,imageMime,imageFingerprint,lockCharacterDNA,characterContinuitySnapshot,validCharacterReferenceKey,readCharacterReference,exactGroupReference,balancedCastPrompt } from '../src/index.js';
 test('critical composition rules and actual action survive long character bible',()=>{
  const b=visualBrief({project:{style:'anime'},script:{character_bible:'lore '.repeat(2000),characters:[{name:'Kenji',id:'kenji',visual_identity:'black hair',signature_outfit:'blue jacket'}]},scene:{visual_prompt:'Wide shot of Kenji crossing the station. '+'detail '.repeat(1000),voiceover:'Kenji crosses the station.'},sceneIndex:0,continuation:{ending_state:'The station is dark.'}});
  assert.ok(b.prompt.length<=1700);
@@ -72,4 +72,25 @@ test('reference read checks bytes, ownership and saved SHA-256 before use',async
  assert.equal(saved.hash,c.character_reference_sha256);
  assert.equal(await readCharacterReference(env,{...c,character_reference_sha256:'bad'},'owner'),null);
  assert.equal(characterContinuitySnapshot(c).character_reference_sha256,c.character_reference_sha256);
+});
+
+test('long multi-character profiles retain a separate identity allocation for every visible cast member',()=>{
+ const characters=Array.from({length:5},(_,i)=>({id:'c'+i,name:'Hero'+i,visual_identity:'identity '+i+' '.repeat(1)+'hair '.repeat(100),signature_outfit:'outfit '+i+' '+ 'fabric '.repeat(80),distinctive_features:'feature '+i+' '+ 'details '.repeat(60)}));
+ const b=visualBrief({project:{style:'anime'},script:{characters,character_bible:'lore '.repeat(800)},scene:{character_ids:characters.map(c=>c.id),visual_prompt:'Wide shot '+ 'environment '.repeat(100),voiceover:'A shared encounter '+ 'action '.repeat(100)},sceneIndex:0});
+ assert.ok(b.prompt.length<=1700);
+ assert.match(b.prompt,/Do not swap faces/);
+ for(const c of characters)assert.ok(b.prompt.includes(c.name+':'),c.name+' absent');
+ const cast=balancedCastPrompt(characters,400);
+ assert.ok(cast.length<=400);
+ for(const c of characters)assert.ok(cast.includes(c.name+':'));
+});
+test('group reference selection requires exact visible cast, valid content hash, ownership and related project',()=>{
+ const current='f0e787d4-8084-44f5-9f45-3888c2e7b256',parent='f0e787d4-8084-44f5-9f45-3888c2e7b257',other='f0e787d4-8084-44f5-9f45-3888c2e7b258',asset='f0e787d4-8084-44f5-9f45-3888c2e7b259';
+ const hash='a'.repeat(64),characters=[{id:'aya'},{id:'kenji'}];
+ const make=(project_id,character_ids,scene_number=1,user='owner',extra={})=>({project_id,output_json:JSON.stringify({character_ids,scene_number,object_key:'users/'+user+'/projects/'+project_id+'/visuals/'+asset+'.png',content_sha256:hash,...extra})});
+ const invalid=[make(current,['aya'],1),make(current,['aya','kenji','other'],1),make(current,['aya','kenji'],2),make(other,['aya','kenji']),make(parent,['aya','kenji'],1,'other'),make(parent,['aya','kenji'],1,'owner',{content_sha256:null})];
+ assert.equal(exactGroupReference(invalid,characters,'owner',[current,parent],2,current),null);
+ const ref=exactGroupReference([...invalid,make(parent,['kenji','aya'])],characters,'owner',[current,parent],2,current);
+ assert.equal(ref.project_id,parent);assert.equal(ref.sha256,hash);
+ assert.deepEqual(ref.character_ids,['aya','kenji']);
 });
