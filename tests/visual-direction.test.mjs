@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { visualBrief,imageMime,imageFingerprint,lockCharacterDNA,characterContinuitySnapshot } from '../src/index.js';
+import { visualBrief,imageMime,imageFingerprint,lockCharacterDNA,characterContinuitySnapshot,validCharacterReferenceKey,readCharacterReference } from '../src/index.js';
 test('critical composition rules and actual action survive long character bible',()=>{
  const b=visualBrief({project:{style:'anime'},script:{character_bible:'lore '.repeat(2000),characters:[{name:'Kenji',id:'kenji',visual_identity:'black hair',signature_outfit:'blue jacket'}]},scene:{visual_prompt:'Wide shot of Kenji crossing the station. '+'detail '.repeat(1000),voiceover:'Kenji crosses the station.'},sceneIndex:0,continuation:{ending_state:'The station is dark.'}});
  assert.ok(b.prompt.length<=1700);
@@ -47,4 +47,29 @@ test('explicit visible cast overrides narrative names including empty scenery sh
  assert.deepEqual(make(['aya']).sceneCharacters.map(c=>c.id),['aya']);
  assert.deepEqual(make([]).sceneCharacters,[]);
  assert.deepEqual(make(['unknown']).sceneCharacters.map(c=>c.id),['kenji','aya']);
+});
+
+test('reference ownership allows inherited versions but rejects unrelated keys',()=>{
+ const p='users/owner/projects/f0e787d4-8084-44f5-9f45-3888c2e7b256/character-references/';
+ const version='f0e787d4-8084-44f5-9f45-3888c2e7b257';
+ assert.ok(validCharacterReferenceKey(p+'kenji.png','owner','kenji'));
+ assert.ok(validCharacterReferenceKey(p+'kenji--'+version+'.jpg','owner','kenji'));
+ assert.ok(!validCharacterReferenceKey(p+'kenji.png','other','kenji'));
+ assert.ok(!validCharacterReferenceKey(p+'aya.png','owner','kenji'));
+ assert.ok(!validCharacterReferenceKey(p+'../kenji.png','owner','kenji'));
+});
+test('reference read checks bytes, ownership and saved SHA-256 before use',async()=>{
+ const p='users/owner/projects/f0e787d4-8084-44f5-9f45-3888c2e7b256/character-references/kenji.png';
+ const png=new Uint8Array(40);png.set([137,80,78,71,13,10,26,10]);png.set([73,72,68,82],12);
+ const view=new DataView(png.buffer);view.setUint32(16,720);view.setUint32(20,1280);
+ let reads=0;
+ const env={MEDIA:{get:async key=>{reads++;assert.equal(key,p);return {size:png.length,arrayBuffer:async()=>png.buffer};}}};
+ const c={id:'kenji',character_reference_object_key:p,character_reference_sha256:await imageFingerprint(png),character_reference_mime_type:'image/png'};
+ assert.equal(await readCharacterReference(env,c,'other'),null);
+ assert.equal(reads,0);
+ const saved=await readCharacterReference(env,c,'owner');
+ assert.equal(saved.mime,'image/png');
+ assert.equal(saved.hash,c.character_reference_sha256);
+ assert.equal(await readCharacterReference(env,{...c,character_reference_sha256:'bad'},'owner'),null);
+ assert.equal(characterContinuitySnapshot(c).character_reference_sha256,c.character_reference_sha256);
 });
