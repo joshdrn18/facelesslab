@@ -4,7 +4,7 @@ import { mkdtemp,rm,readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sceneContinuityManifest, continuityFingerprint, inspectSceneContinuity, resolveSceneCast } from '../src/continuity-qc.js';
-import { renderSavedEpisode } from '../scripts/render-saved-episode.mjs';
+import { renderSavedEpisode,renderWithCorrection } from '../scripts/render-saved-episode.mjs';
 const projectId='12345678-1234-1234-1234-123456789abc';
 const g1='12345678-1234-1234-1234-123456789ab1',g2='12345678-1234-1234-1234-123456789ab2';
 function fixture(){return {projectId,scriptState:{script:{scenes:[{scene:2,voiceover:'three words here'},{scene:1,voiceover:'one word'}]}},voice:{voice:{generation_id:'voice'}},visuals:{visuals:[{scene_number:2,generation_id:g2},{scene_number:1,generation_id:g1}]},subtitles:{subtitles:{cues:[{start:0,end:1,text:'English',text_id:'Indonesian'}]}}};}
@@ -66,4 +66,19 @@ test('strict continuity metadata binds the asset to the precise current cast, eq
 test('strict continuity gate rejects missing snapshot before any download',async()=>{
  const f=fixture();f.scriptState.script._world_continuity={version:'world-continuity-v1'};f.scriptState.script._equipment_continuity={version:'equipment-continuity-v1'};
  await assert.rejects(renderSavedEpisode({...f,download:async()=>{throw Error('Unexpected download');}}),/CONTINUITY_METADATA_MISSING/);
+});
+
+test('isolated jitter retries once with the same assets, audio and cues',async()=>{
+ const options={scenes:[{imagePath:'a',weight:2,transition:'reveal'}],voicePath:'voice',cues:[{start:0,end:2,text:'Hello'}],quality:720,fps:30,outputPath:'out',motion:'cinematic',soundDesign:true};
+ const calls=[];let scans=0;
+ const result=await renderWithCorrection(options,{render:async opts=>{calls.push(opts);return {profile:'test'};},inspect:async()=>++scans===1?{passed:false,errors:['EXCESSIVE_MOTION_REVERSALS']}:{passed:true,errors:[]}});
+ assert.equal(calls.length,2);assert.equal(scans,2);assert.equal(calls[1].motion,'off');assert.equal(calls[1].atmosphere,false);assert.equal(calls[1].scenes[0].transition,'cut');assert.equal(calls[1].scenes[0].imagePath,'a');assert.equal(calls[1].voicePath,options.voicePath);assert.equal(calls[1].cues,options.cues);assert.equal(calls[1].soundDesign,true);assert.equal(result.media_quality.passed,true);assert.equal(result.correction.attempted,true);
+});
+test('correction cannot bypass other errors, deadline or repeated failure',async()=>{
+ const options={scenes:[{}],quality:720,fps:30,outputPath:'out'};
+ for(const [errors,allow,expected] of [[['EXCESSIVE_AUDIO_SILENCE'],true,1],[['EXCESSIVE_MOTION_REVERSALS','EXCESSIVE_BLACK_FRAMES'],true,1],[['EXCESSIVE_MOTION_REVERSALS'],false,1],[['EXCESSIVE_MOTION_REVERSALS'],true,2]]){
+  let renders=0;
+  const result=await renderWithCorrection(options,{render:async()=>{renders++;return {};},inspect:async()=>({passed:false,errors}),canRetry:()=>allow});
+  assert.equal(renders,expected);assert.equal(result.media_quality.passed,false);
+ }
 });
