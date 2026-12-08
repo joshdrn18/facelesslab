@@ -4,7 +4,21 @@ import { createHash } from 'node:crypto';
 import { inspectSceneContinuity, CONTINUITY_QC_PROFILE } from '../src/continuity-qc.js';
 import { renderCinematic, RENDER_PROFILE } from './native-cinematic-render.mjs';
 
-export async function renderSavedEpisode({projectId,scriptState,voice,visuals,subtitles,workdir,outputPath,download,render=renderCinematic,soundDesign=false}){
+// Retry once with a static, frame-preserving edit, only for isolated severe jitter.
+export async function renderWithCorrection(options,{render,inspect,canRetry=()=>true}){
+ const started=performance.now();
+ const initial=await render(options);
+ const expected={width:options.quality,height:options.quality===480?854:options.quality===720?1280:1920,fps:options.fps};
+ const first=await inspect(options.outputPath,expected);
+ const eligible=first?.passed===false&&Array.isArray(first.errors)&&first.errors.length===1&&first.errors[0]==='EXCESSIVE_MOTION_REVERSALS';
+ if(!eligible||!canRetry(Math.ceil(performance.now()-started)))return {...initial,media_quality:first,correction:{attempted:false,reason:eligible?'deadline-budget':'not-eligible'}};
+ const safe={...options,motion:'off',atmosphere:false,scenes:options.scenes.map(s=>({...s,camera_direction:'hold',transition:'cut'}))};
+ const corrected=await render(safe);
+ const quality=await inspect(options.outputPath,expected);
+ return {...corrected,media_quality:quality,correction:{attempted:true,profile:'static-safe-v1',initial_errors:first.errors,passed:quality.passed===true}};
+}
+
+export async function renderSavedEpisode({projectId,scriptState,voice,visuals,subtitles,workdir,outputPath,download,render=renderCinematic,soundDesign=false,inspect=null,canRetry=()=>true}){
  if(!/^[a-f0-9-]{36}$/i.test(projectId)||typeof download!=='function')throw Error('Invalid saved episode');
  const script=scriptState?.script;
  const ordered=Array.isArray(script?.scenes)?[...script.scenes].sort((a,b)=>Number(a.scene)-Number(b.scene)):[];
@@ -41,7 +55,8 @@ export async function renderSavedEpisode({projectId,scriptState,voice,visuals,su
   await writeFile(imagePath,bytes);
   scenes.push({imagePath,weight:chosen[i],voiceover:ordered[i].voiceover,camera_direction:ordered[i].camera_direction,visual_prompt:ordered[i].visual_prompt,transition:ordered[i].transition,lighting_mood:ordered[i].lighting_mood,atmosphere:ordered[i].atmosphere,shot_size:ordered[i].shot_size,focal_point:ordered[i].focal_point});
  }
- const result=await render({scenes,voicePath,cues:captions.map(c=>({start:Number(c.start),end:Number(c.end),text:String(c.text||''),...(Array.isArray(c.words)?{words:c.words}:{})})),outputPath,quality:720,fps:30,motion:'cinematic',soundDesign:soundDesign===true});
+ const options={scenes,voicePath,cues:captions.map(c=>({start:Number(c.start),end:Number(c.end),text:String(c.text||''),...(Array.isArray(c.words)?{words:c.words}:{})})),outputPath,quality:720,fps:30,motion:'cinematic',soundDesign:soundDesign===true};
+ const result=typeof inspect==='function'?await renderWithCorrection(options,{render,inspect,canRetry}):await render(options);
  return {...result,continuity:{profile:CONTINUITY_QC_PROFILE,passed:true,visual_identity_verified:false,scenes:continuity}};
 }
 
