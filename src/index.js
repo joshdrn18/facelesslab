@@ -1,3 +1,5 @@
+import {CONTINUITY_QC_PROFILE,sceneContinuityManifest,continuityFingerprint,resolveSceneCast} from "./continuity-qc.js";
+
 const json = (data, status = 200, headers = {}) =>
   new Response(JSON.stringify(data), {
     status,
@@ -621,14 +623,7 @@ const VISUAL_DIRECTION_VERSION="visual-director-v9";
 function visualBrief({project,script,scene,sceneIndex,continuation,previousScene}){
  const clean=(v,n)=>String(v||"").replace(/\s+/g," ").trim().slice(0,n);
  const anime=String(project?.style||"").toLowerCase()==="anime";
- const words=normalizedWords(String(scene?.voiceover||"")+" "+String(scene?.visual_prompt||"")).join(" ");
- const availableIds=new Set((Array.isArray(script?.characters)?script.characters:[]).map(c=>c?.id));
- const explicitIds=Array.isArray(scene?.character_ids)&&(!scene.character_ids.length||scene.character_ids.some(id=>availableIds.has(id)))?new Set(scene.character_ids.filter(v=>availableIds.has(v)).slice(0,8)):null;
- const sceneCharacters=(Array.isArray(script?.characters)?script.characters:[]).filter(c=>{
-  if(explicitIds)return explicitIds.has(c?.id);
-  const name=normalizedWords(c?.name).join(" ");
-  return name&&(" "+words+" ").includes(" "+name+" ");
- }).slice(0,5);
+ const sceneCharacters=resolveSceneCast(script,scene);
  const sceneCast=sceneCharacters.map(c=>{const state=normalizeEquipmentState(scene?.character_equipment?.[c.id],c);return {...c,signature_outfit:state.outfit,signature_equipment:state.equipment,equipment_condition:state.condition==="normal"?"":state.condition};});
  const visual=clean(scene?.visual_prompt,380),moment=clean(scene?.voiceover,180);
  const shotHint=/\b(wide shot|establishing shot|panorama|aerial)\b/i.test(visual)?"Wide establishing shot":/\b(close.up|macro)\b/i.test(visual)?"Intimate close-up":/\b(tracking|chase|running)\b/i.test(visual)?"Dynamic medium tracking shot": ["Wide establishing shot","Medium action shot","Close-up detail","Low-angle shot","Over-the-shoulder","Wide consequence shot","Emotional final shot"][Math.max(0,sceneIndex)%7];
@@ -2723,6 +2718,8 @@ async function handle(request, env) {
       if(!visualPrompt)return json({ok:false,error:"This scene has no visual prompt."},422);
       const continuation=project.continuity_json?JSON.parse(project.continuity_json):null;
       const {prompt,continuityPrompt,sceneCharacters,version:visualDirectionVersion,shotHint}=visualBrief({project,script,scene,sceneIndex,continuation,previousScene});
+      const continuityManifest=sceneContinuityManifest(script,scene,sceneCharacters);
+      const continuityHash=await continuityFingerprint(continuityManifest);
       let referenceObjectKey=null,referenceSource=null,groupReference=null;
       // Prefer one stable series character-reference frame across all scenes and episodes.
       if(continuation?.character_reference_object_key||continuation?.reference_image_object_key){
@@ -2808,7 +2805,7 @@ async function handle(request, env) {
         // Scene one becomes the persistent character-reference frame. Reuse it instead of
         // generating an extra portrait, keeping image-generation cost and storage low.
         const characterReferenceObjectKey=referenceObjectKey||objectKey;
-        const output={object_key:objectKey,mime_type:mimeType,bytes:bytes.byteLength,content_sha256:contentHash,visual_direction_version:visualDirectionVersion,image_profile:PORTRAIT_IMAGE_PROFILE,width:dimensions.width,height:dimensions.height,camera_hint:shotHint,character_ids:sceneCharacters.map(c=>c.id).filter(Boolean),character_dna_version:CHARACTER_DNA_VERSION,equipment_continuity_version:EQUIPMENT_CONTINUITY_VERSION,world_continuity_version:WORLD_CONTINUITY_VERSION,location_id:scene.location_id||null,character_equipment:Object.fromEntries(sceneCharacters.map(c=>[c.id,normalizeEquipmentState(scene?.character_equipment?.[c.id],c)])),cast_conditioning:sceneCharacters.length>1?(groupReference&&continuityMode==="image-to-image"?"matched_group_reference":"balanced_text_cast"):sceneCharacters.length===1?(selectedCharacterReferenceId&&continuityMode==="image-to-image"?"individual_reference":"single_cast_prompt"):"no_named_cast",group_reference_verified:Boolean(groupReference&&continuityMode==="image-to-image"),provider:"cloudflare-workers-ai",model:actualModel,scene_number:sceneNumber,prompt,continuity_mode:continuityMode,reference_source:referenceSource,reference_object_key:referenceObjectKey,reference_strength:referenceStrength,character_reference_object_key:characterReferenceObjectKey,character_reference_source:referenceSource==="individual_character_reference"?"individual_character_reference":referenceObjectKey?"reused_existing_anchor":"scene_1_anchor",character_reference_id:selectedCharacterReferenceId,continuity_fallback_error:continuityFallback};
+        const output={object_key:objectKey,mime_type:mimeType,bytes:bytes.byteLength,content_sha256:contentHash,visual_direction_version:visualDirectionVersion,continuity_qc_profile:CONTINUITY_QC_PROFILE,continuity_fingerprint:continuityHash,image_profile:PORTRAIT_IMAGE_PROFILE,width:dimensions.width,height:dimensions.height,camera_hint:shotHint,character_ids:sceneCharacters.map(c=>c.id).filter(Boolean),character_dna_version:CHARACTER_DNA_VERSION,equipment_continuity_version:EQUIPMENT_CONTINUITY_VERSION,world_continuity_version:WORLD_CONTINUITY_VERSION,location_id:scene.location_id||null,character_equipment:Object.fromEntries(sceneCharacters.map(c=>[c.id,normalizeEquipmentState(scene?.character_equipment?.[c.id],c)])),cast_conditioning:sceneCharacters.length>1?(groupReference&&continuityMode==="image-to-image"?"matched_group_reference":"balanced_text_cast"):sceneCharacters.length===1?(selectedCharacterReferenceId&&continuityMode==="image-to-image"?"individual_reference":"single_cast_prompt"):"no_named_cast",group_reference_verified:Boolean(groupReference&&continuityMode==="image-to-image"),provider:"cloudflare-workers-ai",model:actualModel,scene_number:sceneNumber,prompt,continuity_mode:continuityMode,reference_source:referenceSource,reference_object_key:referenceObjectKey,reference_strength:referenceStrength,character_reference_object_key:characterReferenceObjectKey,character_reference_source:referenceSource==="individual_character_reference"?"individual_character_reference":referenceObjectKey?"reused_existing_anchor":"scene_1_anchor",character_reference_id:selectedCharacterReferenceId,continuity_fallback_error:continuityFallback};
         await env.DB.prepare("UPDATE generations SET status='completed',output_json=?,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(JSON.stringify(output),generationId,user.id).run();
         return json({ok:true,generation_id:generationId,visual:{generation_id:generationId,...output}},201);      }catch(error){
         await env.DB.prepare("UPDATE generations SET status='failed',error_message=?,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(String(error.message||error).slice(0,500),generationId,user.id).run();
