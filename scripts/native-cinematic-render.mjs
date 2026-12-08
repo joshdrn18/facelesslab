@@ -13,7 +13,9 @@ import {atmospherePlan,atmosphereFilter} from './scene-atmosphere.mjs';
 
 import {planTransitions,transitionGraph} from './scene-transitions.mjs';
 
-export const RENDER_PROFILE = 'native-cinematic-v13';
+import {planComposition,compositionFilter} from './scene-composition.mjs';
+
+export const RENDER_PROFILE = 'native-cinematic-v14';
 // Resolve a bounded camera vocabulary from the storyboard, never raw filter text.
 export function sceneDirection(scene,index){
  const hint=String(scene?.camera_direction||'').toLowerCase().trim();
@@ -61,23 +63,29 @@ export function allocateSceneFrames(weights, seconds, fps=30) {
   });
 }
 
-export function cameraFilter(width,height,fps,frames,index,mode='cinematic',direction=null){
+export function cameraFilter(width,height,fps,frames,index,mode='cinematic',direction=null,composition=null){
   if(![480,720,1080].includes(width)||!Number.isInteger(height)||height%2||height<width||![24,30].includes(fps)||!Number.isSafeInteger(frames)||frames<1||!Number.isSafeInteger(index)||index<0)throw Error('Invalid camera settings');
-  if(mode==='off'||direction==='hold')return 'scale='+width+':'+height+':force_original_aspect_ratio=increase,crop='+width+':'+height+',setsar=1,fps='+fps;
+  const base=composition?compositionFilter(width,height,composition):'scale='+width+':'+height+':force_original_aspect_ratio=increase:flags=lanczos,crop='+width+':'+height+',setsar=1';
+  if(mode==='off'||direction==='hold'||composition?.fit==='contain')return base+',fps='+fps;
+  if(composition&&(!Number.isFinite(composition.maxZoom)||composition.maxZoom<1.035||composition.maxZoom>1.12||!Number.isFinite(composition.motionScale)||composition.motionScale<.4||composition.motionScale>1||!Number.isFinite(composition.panScale)||composition.panScale<.05||composition.panScale>.16))throw Error('Invalid composition motion');
   const strength={gentle:.035,cinematic:.065,dynamic:.10}[mode];
   if(!strength)throw Error('Unsupported motion mode');
   const p='min(1,max(0,on/'+Math.max(1,frames-1)+'))';
   // Quintic easing with zero acceleration and velocity at both endpoints.
   const ease='('+p+'*'+p+'*'+p+'*(10-15*'+p+'+6*'+p+'*'+p+'))';
   const shot=({push:0,'track-left':1,pull:2,'track-right':3})[direction]??index%4;
-  const amount=Math.min(strength,Math.max(.008,frames/fps*.018));
-  const z=shot===0?'(1.04+'+amount+'*'+ease+')':shot===2?'('+(1.04+amount)+'-'+amount+'*'+ease+')':String(1.08+amount*.35);
-  const x='(W-W/'+z+')*(0.5'+(shot===1?'-0.16*'+ease:shot===3?'+0.16*'+ease:'')+')';
-  const y='(H-H/'+z+')*(0.5'+(shot===1?'+0.07*'+ease:shot===3?'-0.07*'+ease:'')+')';
+  const baseZoom=composition?1.02:1.04;
+  const maxZoom=composition?.maxZoom??1.18;
+  const amount=Math.min(maxZoom-baseZoom,Math.min(strength,Math.max(.008,frames/fps*.018))*(composition?.motionScale??1));
+  const z=shot===0?'('+baseZoom+'+'+amount+'*'+ease+')':shot===2?'('+(baseZoom+amount)+'-'+amount+'*'+ease+')':String(Math.min(maxZoom,1.08+amount*.35));
+  const pan=composition?.panScale??.16,vertical=pan*.4375;
+  const ax=composition?.anchorX??.5,ay=composition?.anchorY??.5;
+  const x='(W-W/'+z+')*('+ax+(shot===1?'-'+pan+'*'+ease:shot===3?'+'+pan+'*'+ease:'')+')';
+  const y='(H-H/'+z+')*('+ay+(shot===1?'+'+vertical+'*'+ease:shot===3?'-'+vertical+'*'+ease:'')+')';
   const right='('+x+'+W/'+z+')',bottom='('+y+'+H/'+z+')';
   // Continuous fractional source coordinates, cubic interpolation. Unlike zoompan,
   // the crop window is not rounded to an integer pixel before resampling.
-  return 'scale='+width+':'+height+':force_original_aspect_ratio=increase:flags=lanczos,crop='+width+':'+height+',format=yuv444p'+
+  return base+',format=yuv444p'+
     ",perspective=x0='"+x+"':y0='"+y+"':x1='"+right+"':y1='"+y+"':x2='"+x+"':y2='"+bottom+"':x3='"+right+"':y3='"+bottom+"':sense=source:eval=frame:interpolation=cubic,setsar=1,fps="+fps;
 }
 function assTime(seconds){
@@ -135,6 +143,7 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
   const foregrounds=scenes.map(s=>s.foregroundPath?resolve(s.foregroundPath):null);
   if(output===voice||images.includes(output)||foregrounds.includes(output))throw Error('Output must not overwrite input assets');
   const depthReport=[];
+  const compositionReport=[];
   const atmosphereReport=[];
   const grades=planSceneGrades(scenes,style);
   const similarity=inspectSceneSimilarity(images);
@@ -153,6 +162,9 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
       const segment='scene-'+String(i).padStart(3,'0')+'.mp4';
       const direction=sceneDirection(scenes[i],i);
       const sceneMode=sceneMotion(scenes[i],frames[i],fps,motion);
+      const source=probe(image).streams?.find(s=>s.codec_type==='video');
+      const composition=planComposition(scenes[i],{sourceWidth:source?.width,sourceHeight:source?.height,width,height});
+      compositionReport.push({scene:i+1,...composition,applied:!foregrounds[i]});
       let filter=gradingFilter(grades[i]);
       const ambient=atmospherePlan({scene:scenes[i],index:i,width,height,fps,frames:frames[i],enabled:atmosphere===true&&motion!=='off'});
       const effect=atmosphereFilter(ambient);
@@ -171,7 +183,7 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
         args.push('-loop','1','-framerate',String(fps),'-i',foregrounds[i],'-filter_complex_threads','1','-filter_complex',graph+','+filter+'[v]','-map','[v]');
         depthReport.push({scene:i+1,mode:'two-plane',...alpha});
       }else{
-        args.push('-vf',cameraFilter(width,height,fps,frames[i],i,sceneMode,direction.shot)+','+filter,'-filter_threads','1');
+        args.push('-vf',cameraFilter(width,height,fps,frames[i],i,sceneMode,direction.shot,composition)+','+filter,'-filter_threads','1');
       }
       args.push('-frames:v',String(frames[i]),'-an','-c:v','libx264','-threads','2','-preset','fast','-crf','19','-pix_fmt','yuv420p','-r',String(fps),segment);
       ffmpeg(args,work);
@@ -196,6 +208,6 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
     const rendered=probe(output),v=rendered.streams?.find(s=>s.codec_type==='video'),a=rendered.streams?.find(s=>s.codec_type==='audio');
     if(!v||!a||v.width!==width||v.height!==height||v.codec_name!=='h264'||Math.abs(Number(rendered.format.duration)-seconds)>.15)throw Error('Native render validation failed');
     ffmpeg(['-xerror','-i',output,'-f','null','-'],work);
-    return {profile:RENDER_PROFILE,width,height,fps,grading:{profile:'coherent-color-v1',moods:grades.map(g=>g.mood)},atmosphere:{profile:'restrained-atmosphere-v1',scenes:atmosphereReport},transitions:{profile:'frame-preserving-v1',boundaries:transitions},depth:{layered_scenes:depthReport.length,flat_scenes:scenes.length-depthReport.length,details:depthReport},similarity,scene_timing:aligned?'verified-word-timestamps':'weighted-estimate',audio_mastering:{target_lufs:-16,true_peak_target_db:-1.5},frames:frames.reduce((a,b)=>a+b,0),duration:Number(rendered.format.duration),bytes:(await stat(output)).size};
+    return {profile:RENDER_PROFILE,width,height,fps,grading:{profile:'coherent-color-v1',moods:grades.map(g=>g.mood)},atmosphere:{profile:'restrained-atmosphere-v1',scenes:atmosphereReport},transitions:{profile:'frame-preserving-v1',boundaries:transitions},composition:{profile:'safe-framing-v1',scenes:compositionReport},depth:{layered_scenes:depthReport.length,flat_scenes:scenes.length-depthReport.length,details:depthReport},similarity,scene_timing:aligned?'verified-word-timestamps':'weighted-estimate',audio_mastering:{target_lufs:-16,true_peak_target_db:-1.5},frames:frames.reduce((a,b)=>a+b,0),duration:Number(rendered.format.duration),bytes:(await stat(output)).size};
   }finally{await rm(work,{recursive:true,force:true});}
 }
