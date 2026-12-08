@@ -47,6 +47,10 @@ test('real FFmpeg detects black frames and missing narration', {timeout:120000},
   const tone='sine=frequency=440:sample_rate=48000',silent='anullsrc=r=48000:cl=mono';
   const good=inspectMedia(create('good',moving,tone),expected);
   assert.equal(good.passed,true,JSON.stringify(good));
+  assert.equal(good.metrics.temporal.scan_passes,1);
+  assert.equal(good.metrics.temporal.cadence.frames,96);
+  assert.equal(good.metrics.temporal.visual.frames,96);
+  assert.ok(good.metrics.temporal.scan_elapsed_ms>=0);
   const dark=inspectMedia(create('black',black,tone),expected);
   assert.ok(dark.errors.includes('EXCESSIVE_BLACK_FRAMES'),JSON.stringify(dark));
   const quiet=inspectMedia(create('silent',moving,silent),expected);
