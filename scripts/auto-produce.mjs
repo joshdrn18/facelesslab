@@ -154,6 +154,7 @@ try{
  }
  workdir=await mkdtemp(join(tmpdir(),'facelesslab-'));
  const file=join(workdir,'episode.mp4');
+ let nativeQuality=null;
  if(recoveredBackup){
   const saved=await fetch(BASE+'/api/video-backups/'+recoveredBackup.id,{headers:{authorization:'Bearer '+token},signal:AbortSignal.timeout(120000)});
   if(!saved.ok||Number(saved.headers.get('content-length'))!==recoveredBackup.size)throw Error('Stored render checkpoint could not be verified');
@@ -174,7 +175,8 @@ try{
    if(!size||(announced&&announced!==size))throw Error('Saved media size mismatch');
    return Buffer.concat(chunks,size);
   };
-  const nativeResult=await renderSavedEpisode({projectId:id,...savedAssets,workdir,outputPath:file,download,soundDesign:mode==='render-only'&&process.env.FACELESSLAB_SOUND_DESIGN==='true'});
+  const nativeResult=await renderSavedEpisode({projectId:id,...savedAssets,workdir,outputPath:file,download,soundDesign:mode==='render-only'&&process.env.FACELESSLAB_SOUND_DESIGN==='true',inspect:inspectMedia,canRetry:elapsed=>!publishAt||publishAt.getTime()-Date.now()>Math.max(180000,elapsed*2+120000)});
+  nativeQuality=nativeResult.media_quality;
   console.log('Native cinematic render: '+JSON.stringify(nativeResult));
  }else{
  const {chromium}=await import('playwright');
@@ -219,7 +221,7 @@ try{
  const video=result.streams.find(s=>s.codec_type==='video'),audio=result.streams.find(s=>s.codec_type==='audio'),duration=Number(result.format.duration);
  if(!video||!audio||video.height<=video.width||!Number.isFinite(Number(result.format.size))||Number(result.format.size)<10000||Number(result.format.size)>85*1024*1024||!Number.isFinite(duration)||duration<10||duration>181||video.codec_name!=='h264')throw new Error('Rendered file failed video/audio validation');
  if(Math.abs(Number(audio.duration||duration)-duration)>2)throw new Error('Audio/video duration mismatch');
- const quality=inspectMedia(file,{width:720,height:1280,fps:30});
+ const quality=nativeQuality??inspectMedia(file,{width:720,height:1280,fps:30});
  console.log('Media quality gate: '+JSON.stringify(quality));
  if(!quality.passed)throw Error('Media quality gate rejected video: '+quality.errors.join(', ')+'; no backup or upload queued');
  console.log('Native media verification: '+JSON.stringify({width:video.width,height:video.height,duration,audio:audio.codec_name,video:video.codec_name,size:Number(result.format.size)}));

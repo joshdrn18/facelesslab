@@ -21,3 +21,10 @@ for(const kind of ['dissolve','reveal'])test('actual '+kind+' preserves frame co
  if(kind==='dissolve')assert.ok(at(2,32,32,0)>50&&at(2,32,32,2)>50,'middle contains both colors');
  else assert.ok(at(2,8,32,2)>at(2,56,32,2),'reveal advances across frame');
 });
+
+test('automatic transitions protect action momentum and keep explicit direction',()=>{
+ assert.equal(planTransitions([{}, {visual_prompt:'Flashback to childhood'}],[90,90],30)[0].kind,'dissolve');
+ assert.equal(planTransitions([{visual_prompt:'A battle'}, {visual_prompt:'Portal reveal'}],[90,90],30)[0].kind,'cut');
+ assert.equal(planTransitions([{transition:'reveal',visual_prompt:'A battle'},{}],[90,90],30)[0].kind,'reveal');
+ assert.equal(planTransitions([{transition:'cut'}, {visual_prompt:'Flashback'}],[90,90],30)[0].kind,'cut');
+});
