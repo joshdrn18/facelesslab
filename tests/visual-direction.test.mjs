@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { visualBrief,imageMime,imageFingerprint } from '../src/index.js';
+import { visualBrief,imageMime,imageFingerprint,lockCharacterDNA,characterContinuitySnapshot } from '../src/index.js';
 test('critical composition rules and actual action survive long character bible',()=>{
  const b=visualBrief({project:{style:'anime'},script:{character_bible:'lore '.repeat(2000),characters:[{name:'Kenji',id:'kenji',visual_identity:'black hair',signature_outfit:'blue jacket'}]},scene:{visual_prompt:'Wide shot of Kenji crossing the station. '+'detail '.repeat(1000),voiceover:'Kenji crosses the station.'},sceneIndex:0,continuation:{ending_state:'The station is dark.'}});
  assert.ok(b.prompt.length<=1700);
@@ -26,4 +26,25 @@ test('image signatures and content hashes distinguish different bytes',async()=>
  assert.equal(await imageFingerprint(png),await imageFingerprint(png.slice()));
  assert.notEqual(await imageFingerprint(png),await imageFingerprint(jpeg));
  view.setUint32(16,0);assert.equal(imageMime(png),null);
+});
+
+test('DNA lock restores established appearance and reference, remaps aliases and retains absent cast',()=>{
+ const old={id:'kenji',name:'Kenji',role:'hero',visual_identity:'black hair, amber eyes',signature_outfit:'blue jacket',distinctive_features:'silver pendant',character_reference_object_key:'users/owner/projects/parent/reference.png'};
+ const old2={id:'aya',name:'Aya',visual_identity:'white hair',signature_outfit:'red coat'};
+ const result=lockCharacterDNA({characters:[{id:'kenji-new',name:'Kenji',visual_identity:'blond hair',signature_outfit:'green jacket',character_reference_object_key:'untrusted'},{id:'new',name:'New',visual_identity:'brown hair',character_reference_object_key:'untrusted'}],scenes:[{scene:1,character_ids:['kenji-new','new']},{scene:2,character_ids:[]},{scene:3,character_ids:['unknown'],visual_prompt:'Kenji looks up'}]}, {previous_characters:[old,old2]});
+ assert.equal(result.characters.length,3);
+ assert.deepEqual(result.characters[0],characterContinuitySnapshot(old));
+ assert.equal(result.characters[1].id,'aya');
+ assert.equal(result.characters[2].character_reference_object_key,undefined);
+ assert.deepEqual(result.scenes[0].character_ids,['kenji','new']);
+ assert.deepEqual(result.scenes[1].character_ids,[]);
+ assert.equal(result.scenes[2].character_ids,undefined);
+ assert.ok(result.report.warnings.some(w=>w.code==='ESTABLISHED_DNA_RESTORED'));
+});
+test('explicit visible cast overrides narrative names including empty scenery shots',()=>{
+ const script={characters:[{id:'kenji',name:'Kenji',visual_identity:'black hair'},{id:'aya',name:'Aya',visual_identity:'white hair'}]};
+ const make=character_ids=>visualBrief({project:{style:'anime'},script,scene:{character_ids,voiceover:'Kenji remembers Aya',visual_prompt:'Empty hallway'},sceneIndex:0});
+ assert.deepEqual(make(['aya']).sceneCharacters.map(c=>c.id),['aya']);
+ assert.deepEqual(make([]).sceneCharacters,[]);
+ assert.deepEqual(make(['unknown']).sceneCharacters.map(c=>c.id),['kenji','aya']);
 });
