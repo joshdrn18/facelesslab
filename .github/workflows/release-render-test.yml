@@ -3,6 +3,8 @@ on:
   push:
     branches: ['phase5-release-verification']
     paths: ['.github/workflows/release-render-test.yml']
+# Explicit workflow-only trigger: avoid consuming runner time on every source edit.
+# V20 verification includes bounded motion on legacy contained media.
 permissions:
   contents: read
 jobs:
