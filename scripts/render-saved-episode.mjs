@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { inspectSceneContinuity, CONTINUITY_QC_PROFILE } from '../src/continuity-qc.js';
 import { renderCinematic, RENDER_PROFILE } from './native-cinematic-render.mjs';
 
-export async function renderSavedEpisode({projectId,scriptState,voice,visuals,subtitles,workdir,outputPath,download,render=renderCinematic}){
+export async function renderSavedEpisode({projectId,scriptState,voice,visuals,subtitles,workdir,outputPath,download,render=renderCinematic,soundDesign=false}){
  if(!/^[a-f0-9-]{36}$/i.test(projectId)||typeof download!=='function')throw Error('Invalid saved episode');
  const script=scriptState?.script;
  const ordered=Array.isArray(script?.scenes)?[...script.scenes].sort((a,b)=>Number(a.scene)-Number(b.scene)):[];
@@ -41,7 +41,7 @@ export async function renderSavedEpisode({projectId,scriptState,voice,visuals,su
   await writeFile(imagePath,bytes);
   scenes.push({imagePath,weight:chosen[i],voiceover:ordered[i].voiceover,camera_direction:ordered[i].camera_direction,visual_prompt:ordered[i].visual_prompt,transition:ordered[i].transition,lighting_mood:ordered[i].lighting_mood,atmosphere:ordered[i].atmosphere,shot_size:ordered[i].shot_size,focal_point:ordered[i].focal_point});
  }
- const result=await render({scenes,voicePath,cues:captions.map(c=>({start:Number(c.start),end:Number(c.end),text:String(c.text||''),...(Array.isArray(c.words)?{words:c.words}:{})})),outputPath,quality:720,fps:30,motion:'cinematic'});
+ const result=await render({scenes,voicePath,cues:captions.map(c=>({start:Number(c.start),end:Number(c.end),text:String(c.text||''),...(Array.isArray(c.words)?{words:c.words}:{})})),outputPath,quality:720,fps:30,motion:'cinematic',soundDesign:soundDesign===true});
  return {...result,continuity:{profile:CONTINUITY_QC_PROFILE,passed:true,visual_identity_verified:false,scenes:continuity}};
 }
 
