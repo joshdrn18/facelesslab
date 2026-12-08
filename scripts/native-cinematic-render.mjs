@@ -16,7 +16,7 @@ import {planTransitions,transitionGraph} from './scene-transitions.mjs';
 import {planComposition,compositionFilter} from './scene-composition.mjs';
 import {planSoundDesign,synthesizeSoundWav} from './sound-design.mjs';
 
-export const RENDER_PROFILE = 'native-cinematic-v18';
+export const RENDER_PROFILE = 'native-cinematic-v20';
 // Resolve a bounded camera vocabulary from the storyboard, never raw filter text.
 export function sceneDirection(scene,index){
  const hint=String(scene?.camera_direction||'').toLowerCase().trim();
@@ -90,8 +90,10 @@ export function allocateSceneFrames(weights, seconds, fps=30) {
 
 export function cameraFilter(width,height,fps,frames,index,mode='cinematic',direction=null,composition=null){
   if(![480,720,1080].includes(width)||!Number.isInteger(height)||height%2||height<width||![24,30].includes(fps)||!Number.isSafeInteger(frames)||frames<1||!Number.isSafeInteger(index)||index<0)throw Error('Invalid camera settings');
-  const base=composition?compositionFilter(width,height,composition):'scale='+width+':'+height+':force_original_aspect_ratio=increase:flags=lanczos,crop='+width+':'+height+',setsar=1';
-  if(mode==='off'||direction==='hold'||composition?.fit==='contain')return base+',fps='+fps;
+  const contain=composition?.fit==='contain';
+  const motionSafe=contain&&mode!=='off'&&direction!=='hold';
+  const base=composition?compositionFilter(width,height,composition,{motionSafe}):'scale='+width+':'+height+':force_original_aspect_ratio=increase:flags=lanczos,crop='+width+':'+height+',setsar=1';
+  if(mode==='off'||direction==='hold')return base+',fps='+fps;
   if(composition&&(!Number.isFinite(composition.maxZoom)||composition.maxZoom<1.035||composition.maxZoom>1.12||!Number.isFinite(composition.motionScale)||composition.motionScale<.4||composition.motionScale>1||!Number.isFinite(composition.panScale)||composition.panScale<.05||composition.panScale>.16))throw Error('Invalid composition motion');
   const strength={gentle:.035,cinematic:.065,dynamic:.10}[mode];
   if(!strength)throw Error('Unsupported motion mode');
@@ -100,11 +102,11 @@ export function cameraFilter(width,height,fps,frames,index,mode='cinematic',dire
   const ease='('+p+'*'+p+'*'+p+'*(10-15*'+p+'+6*'+p+'*'+p+'))';
   const shot=({push:0,'track-left':1,pull:2,'track-right':3})[direction]??index%4;
   const baseZoom=composition?1.02:1.04;
-  const maxZoom=composition?.maxZoom??1.18;
+  const maxZoom=contain?Math.min(1.045,composition.maxZoom):composition?.maxZoom??1.18;
   const amount=Math.min(maxZoom-baseZoom,Math.min(strength,Math.max(.008,frames/fps*.018))*(composition?.motionScale??1));
   const z=shot===0?'('+baseZoom+'+'+amount+'*'+ease+')':shot===2?'('+(baseZoom+amount)+'-'+amount+'*'+ease+')':String(Math.min(maxZoom,1.08+amount*.35));
-  const pan=composition?.panScale??.16,vertical=pan*.4375;
-  const ax=composition?.anchorX??.5,ay=composition?.anchorY??.5;
+  const pan=contain?.08:composition?.panScale??.16,vertical=pan*.4375;
+  const ax=contain?.5:composition?.anchorX??.5,ay=contain?.5:composition?.anchorY??.5;
   const x='(W-W/'+z+')*('+ax+(shot===1?'-'+pan+'*'+ease:shot===3?'+'+pan+'*'+ease:'')+')';
   const y='(H-H/'+z+')*('+ay+(shot===1?'+'+vertical+'*'+ease:shot===3?'-'+vertical+'*'+ease:'')+')';
   const right='('+x+'+W/'+z+')',bottom='('+y+'+H/'+z+')';
@@ -280,6 +282,6 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
     const rendered=probe(output),v=rendered.streams?.find(s=>s.codec_type==='video'),a=rendered.streams?.find(s=>s.codec_type==='audio');
     if(!v||!a||v.width!==width||v.height!==height||v.codec_name!=='h264'||Math.abs(Number(rendered.format.duration)-seconds)>.15)throw Error('Native render validation failed');
     ffmpeg(['-xerror','-i',output,'-f','null','-'],work);
-    return {profile:RENDER_PROFILE,width,height,fps,performance:{elapsed_ms:Math.round(performance.now()-started),scene_timings:timings,render_speed:Number((seconds*1000/Math.max(1,performance.now()-started)).toFixed(3))},grading:{profile:'source-aware-color-v2',moods:grades.map(g=>g.mood),source_tones:tonalReport},atmosphere:{profile:'restrained-atmosphere-v1',scenes:atmosphereReport},transitions:{profile:'frame-preserving-v2',boundaries:transitions},composition:{profile:'safe-framing-v1',scenes:compositionReport},depth:{layered_scenes:depthReport.length,flat_scenes:scenes.length-depthReport.length,details:depthReport},similarity,editorial:{profile:'editorial-pacing-v1',scenes:editorial},scene_timing:aligned?'verified-word-timestamps':'weighted-estimate',audio_mastering:{target_lufs:-16,true_peak_target_db:-1.5},sound_design:{profile:soundPlan.profile,enabled:soundDesign===true,mixed,ducking:mixed?'speech-sidechain':null,events:soundPlan.events},frames:frames.reduce((a,b)=>a+b,0),duration:Number(rendered.format.duration),bytes:(await stat(output)).size};
+    return {profile:RENDER_PROFILE,width,height,fps,performance:{elapsed_ms:Math.round(performance.now()-started),scene_timings:timings,render_speed:Number((seconds*1000/Math.max(1,performance.now()-started)).toFixed(3))},grading:{profile:'source-aware-color-v2',moods:grades.map(g=>g.mood),source_tones:tonalReport},atmosphere:{profile:'restrained-atmosphere-v2',scenes:atmosphereReport},transitions:{profile:'frame-preserving-v2',boundaries:transitions},composition:{profile:'safe-framing-v2',scenes:compositionReport},depth:{layered_scenes:depthReport.length,flat_scenes:scenes.length-depthReport.length,details:depthReport},similarity,editorial:{profile:'editorial-pacing-v1',scenes:editorial},scene_timing:aligned?'verified-word-timestamps':'weighted-estimate',audio_mastering:{target_lufs:-16,true_peak_target_db:-1.5},sound_design:{profile:soundPlan.profile,enabled:soundDesign===true,mixed,ducking:mixed?'speech-sidechain':null,events:soundPlan.events},frames:frames.reduce((a,b)=>a+b,0),duration:Number(rendered.format.duration),bytes:(await stat(output)).size};
   }finally{await rm(work,{recursive:true,force:true});}
 }

@@ -84,6 +84,12 @@ test('loudness gate rejects severe level and peak errors but warns on mild devia
 test('quality score is diagnostic only and refuses to invent missing measurements',()=>{
  const good={errors:[],warnings:[],scan:{black:{ratio:0},freeze:{ratio:0},silence:{ratio:0}},temporal:{cadence:{passed:true},visual:{motion_reversals:0,frames:100}},audioLoudness:{integrated_lufs:-16,true_peak_dbfs:-1.5}};
  assert.equal(scoreMediaQuality(good).score,100);
+ assert.equal(scoreMediaQuality(good).motion_evidence.status,'unavailable');
+ const tracked=(pairs)=>scoreMediaQuality({...good,temporal:{...good.temporal,visual:{...good.temporal.visual,reliable_motion_pairs:pairs}}}).motion_evidence;
+ assert.deepEqual(tracked(0).status,'limited');
+ assert.equal(tracked(0).coverage,0);
+ assert.equal(tracked(50).status,'measured');
+ assert.equal(tracked(50).coverage,.5051);
  assert.equal(scoreMediaQuality({...good,errors:['HARD_GATE']}).grade,'rejected');
  assert.equal(scoreMediaQuality({...good,audioLoudness:null}).score,null);
  assert.ok(scoreMediaQuality({...good,scan:{...good.scan,black:{ratio:.2}}}).score<100);

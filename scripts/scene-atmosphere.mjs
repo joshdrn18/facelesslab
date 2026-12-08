@@ -39,8 +39,9 @@ export function atmospherePlan({scene,index,width,height,fps,frames,enabled=true
   const size=Math.max(1,Math.round(width*preset.scale*(.65+random()*.65)));
   const vx=side*preset.drift*(.7+random()*.3);
   const vy=preset.rise*(.65+random()*.35);
-  const x1=Math.max(.025,Math.min(.975-size/width,x+vx*seconds));
-  const y1=Math.max(.035,Math.min(.69-size/height,y+vy*seconds));
+  const glyph=size*3;
+  const x1=Math.max(.025,Math.min(.975-glyph/width,x+vx*seconds));
+  const y1=Math.max(.035,Math.min(.69-glyph/height,y+vy*seconds));
   particles.push({x0:x*width,x1:x1*width,y0:y*height,y1:y1*height,size,alpha:preset.alpha*(.65+random()*.35),color:preset.color});
  }
  return {mood,particles,frames,fps,width,height};
@@ -53,12 +54,14 @@ export function atmosphereFilter(plan){
  const n=x=>Number(x.toFixed(5));
  const duration=Math.max(1/fps,(frames-1)/fps);
  const p='min(1,max(0,t/'+n(duration)+'))';
+ const fade=n(Math.min(.35,duration*.15));
  // drawbox evaluates coordinates once, so use one moving, alpha-preserving overlay
  // per particle via drawtext's time-dependent position. A tiny dot is the glyph.
  return plan.particles.map(q=>{
-  if(![q.x0,q.x1,q.y0,q.y1,q.size,q.alpha].every(Number.isFinite)||q.size<1||q.size>32||q.alpha<0||q.alpha>.18||!/^0x[0-9A-F]{6}$/.test(q.color)||Math.min(q.x0,q.x1)<0||Math.max(q.x0,q.x1)+q.size>width||Math.min(q.y0,q.y1)<0||Math.max(q.y0,q.y1)+q.size>height*.72)throw Error('Unsafe atmospheric particle');
+  if(![q.x0,q.x1,q.y0,q.y1,q.size,q.alpha].every(Number.isFinite)||q.size<1||q.size>32||q.alpha<0||q.alpha>.18||!/^0x[0-9A-F]{6}$/.test(q.color)||Math.min(q.x0,q.x1)<0||Math.max(q.x0,q.x1)+q.size*3>width||Math.min(q.y0,q.y1)<0||Math.max(q.y0,q.y1)+q.size*3>height*.72)throw Error('Unsafe atmospheric particle');
   const x=n(q.x0)+'+('+n(q.x1-q.x0)+')*'+p;
   const y=n(q.y0)+'+('+n(q.y1-q.y0)+')*'+p;
-  return "drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:text='•':fontsize="+q.size*3+":fontcolor="+q.color+'@'+n(q.alpha)+":x='"+x+"':y='"+y+"':shadowx=0:shadowy=0";
+  const alpha=n(q.alpha)+'*min(1,max(0,min(t,'+n(duration)+'-t)/'+fade+'))';
+  return "drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:text='•':fontsize="+q.size*3+":fontcolor="+q.color+":alpha='"+alpha+"':x='"+x+"':y='"+y+"':shadowx=0:shadowy=0";
  }).join(',');
 }

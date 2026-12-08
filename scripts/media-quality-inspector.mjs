@@ -53,9 +53,12 @@ export function scoreMediaQuality({errors=[],warnings=[],scan,temporal,audioLoud
  const picture=available.picture?clamp(100-160*scan.black.ratio-18*scan.freeze.ratio-(warnings.includes('SUSTAINED_LOW_EXPOSURE')?10:0)-(warnings.includes('SUSTAINED_HIGH_EXPOSURE')?10:0)):null;
  const motion=available.motion?clamp((temporal.cadence.passed?100:35)-Math.min(65,temporal.visual.motion_reversals/temporal.visual.frames*300)):null;
  const audio=available.audio?clamp(100-Math.abs(audioLoudness.integrated_lufs+16)*3-Math.max(0,audioLoudness.true_peak_dbfs+1.5)*12-scan.silence.ratio*80):null;
+ const tracked=temporal?.visual?.reliable_motion_pairs,frames=temporal?.visual?.frames;
+ const coverage=Number.isFinite(tracked)&&Number.isFinite(frames)&&frames>1?Math.max(0,Math.min(1,tracked/(frames-1))):null;
+ const motion_evidence={reliable_pairs:Number.isFinite(tracked)?tracked:null,coverage:coverage===null?null:Number(coverage.toFixed(4)),status:coverage===null?'unavailable':coverage<.05?'limited':'measured',note:'Cadence and detected reversals are technical indicators, not proof of smooth cinematic motion.'};
  const complete=Object.values(available).every(Boolean);
  const score=complete?clamp(picture*.35+motion*.30+audio*.35):null;
- return {profile:'technical-score-v1',complete,score,components:{picture,motion,audio},grade:errors.length?'rejected':!complete?'unrated':score>=90?'excellent':score>=75?'good':score>=60?'review':'poor',gate_passed:errors.length===0};
+ return {profile:'technical-score-v1',complete,score,components:{picture,motion,audio},motion_evidence,grade:errors.length?'rejected':!complete?'unrated':score>=90?'excellent':score>=75?'good':score>=60?'review':'poor',gate_passed:errors.length===0};
 }
 export function evaluateMediaQuality({duration,video,audio,format,scan,expected,temporal=null,audioLoudness=undefined}){
  const errors=[],warnings=[];

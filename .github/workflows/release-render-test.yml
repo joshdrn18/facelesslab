@@ -1,28 +1,41 @@
-name: FacelessLab Cinematic 2.0 Release Verification
+name: FacelessLab Saved Episode Release Verification
 on:
   push:
-    branches: ['upgrade/phase-1-safety']
+    branches: ['phase5-release-verification']
     paths: ['.github/workflows/release-render-test.yml']
+# Explicit workflow-only trigger: avoid consuming runner time on every source edit.
+# V20 verification includes bounded motion on legacy contained media.
 permissions:
   contents: read
 jobs:
   render:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - name: Verify native media tools
+        timeout-minutes: 10
         run: |
           if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
-            sudo apt-get update -q
-            sudo apt-get install -y ffmpeg
+            # Isolate signed Ubuntu sources from runner-managed mirror lists.
+            # Both apt update and install must use the same explicit sources.
+            sources="$RUNNER_TEMP/facelesslab-ubuntu.list"
+            printf '%s\n' \
+              'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble main universe' \
+              'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble-updates main universe' \
+              'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://security.ubuntu.com/ubuntu noble-security main universe' > "$sources"
+            apt_opts=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=- -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15)
+            sudo apt-get "${apt_opts[@]}" update -q
+            sudo apt-get "${apt_opts[@]}" install -y --no-install-recommends ffmpeg
           fi
-          command -v ffmpeg
-          command -v ffprobe
+          ffmpeg -version
+          ffprobe -version
           ffmpeg -hide_banner -filters | grep -E '[[:space:]]ass[[:space:]]'
+          ffmpeg -hide_banner -filters | grep -E '[[:space:]]ebur128[[:space:]]'
+          ffmpeg -hide_banner -filters | grep -E '[[:space:]]sidechaincompress[[:space:]]'
       - name: Render published Part 21 from saved assets only
         env:
           FACELESSLAB_EMAIL: ${{ secrets.FACELESSLAB_EMAIL }}
@@ -32,8 +45,8 @@ jobs:
           import {mkdtemp,rm,appendFile} from 'node:fs/promises';
           import {tmpdir} from 'node:os';
           import {join} from 'node:path';
-          import {renderSavedEpisode} from './scripts/render-saved-episode.mjs';
-          import {inspectMedia} from './scripts/media-quality-inspector.mjs';
+          import {renderSavedEpisode,RENDER_PROFILE} from './scripts/render-saved-episode.mjs';
+          import {inspectMedia,QUALITY_PROFILE} from './scripts/media-quality-inspector.mjs';
           const base='https://facelesslab-api.joshdrn18.workers.dev',id='f0e787d4-8084-44f5-9f45-3888c2e7b256';
           let token,dir;
           const get=async path=>{
@@ -71,10 +84,10 @@ jobs:
             };
             dir=await mkdtemp(join(tmpdir(),'fl-release-render-'));const output=join(dir,'part21.mp4');
             const started=performance.now();
-            const render=await renderSavedEpisode({projectId:id,scriptState,voice,visuals,subtitles,workdir:dir,outputPath:output,download});
-            const qc=inspectMedia(output,{width:720,height:1280,fps:30});
+            const render=await renderSavedEpisode({projectId:id,scriptState,voice,visuals,subtitles,workdir:dir,outputPath:output,download,inspect:inspectMedia,canRetry:elapsed=>elapsed<5*60000});
+            const qc=render.media_quality;
             const report={episode:21,render,qc,elapsed_ms:Math.round(performance.now()-started),noInference:true,noBackupWrite:true,noPublishing:true};
-            if(render.profile!=='native-cinematic-v15'||qc.profile!=='media-qc-v3'||qc.metrics?.temporal?.scan_passes!==1)throw Error('Release render or quality profile mismatch');
+            if(render.profile!==RENDER_PROFILE||qc?.profile!==QUALITY_PROFILE||qc.metrics?.temporal?.scan_passes!==1||qc.quality_score?.complete!==true)throw Error('Release render or quality profile mismatch');
             console.log(JSON.stringify(report));
             await appendFile(process.env.GITHUB_STEP_SUMMARY,'### Real saved media test\n\n'+JSON.stringify(report,null,2)+'\n');
             if(!qc.passed)throw Error('Real media QC failed: '+qc.errors.join(', '));
