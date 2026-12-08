@@ -32,7 +32,7 @@ export async function renderSavedEpisode({projectId,scriptState,voice,visuals,su
   if(seenHashes.has(digest))throw Error('Duplicate scene image bytes: '+(i+1)+'; no render started');
   seenHashes.add(digest);
   await writeFile(imagePath,bytes);
-  scenes.push({imagePath,weight:chosen[i],voiceover:ordered[i].voiceover,camera_direction:ordered[i].camera_direction,visual_prompt:ordered[i].visual_prompt,transition:ordered[i].transition,lighting_mood:ordered[i].lighting_mood,atmosphere:ordered[i].atmosphere});
+  scenes.push({imagePath,weight:chosen[i],voiceover:ordered[i].voiceover,camera_direction:ordered[i].camera_direction,visual_prompt:ordered[i].visual_prompt,transition:ordered[i].transition,lighting_mood:ordered[i].lighting_mood,atmosphere:ordered[i].atmosphere,shot_size:ordered[i].shot_size,focal_point:ordered[i].focal_point});
  }
  return render({scenes,voicePath,cues:captions.map(c=>({start:Number(c.start),end:Number(c.end),text:String(c.text||''),...(Array.isArray(c.words)?{words:c.words}:{})})),outputPath,quality:720,fps:30,motion:'cinematic'});
 }
