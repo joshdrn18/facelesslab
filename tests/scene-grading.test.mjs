@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {gradeMood,planSceneGrades,gradingFilter,measureSourceTone,refineSourceGrade} from '../scripts/scene-grading.mjs';
+import {gradeMood,planSceneGrades,gradingFilter,measureSourceTone,refineSourceGrade,measureSourceExposure,protectSourceGrade} from '../scripts/scene-grading.mjs';
 test('lighting selection accepts only known profiles and safe inferred cues',()=>{
  assert.equal(gradeMood({lighting_mood:'warm',visual_prompt:'night'}),'warm');
  assert.equal(gradeMood({lighting_mood:'eq=brightness=5',visual_prompt:'moonlit night'}),'twilight');
@@ -46,4 +46,16 @@ test('source tone refinement is conservative and protects intentional shadow sce
  assert.equal(refineSourceGrade(grade,{mean:8,p10:8,p90:8}).adjustment,'low-detail-preserved');
  assert.equal(refineSourceGrade(grade,null).adjustment,'unavailable');
  assert.throws(()=>measureSourceTone(new Uint8Array(4)));
+});
+
+test('source exposure protection reduces aggressive grading near clipped tails',()=>{
+ const raw=Uint8Array.from({length:100},(_,i)=>i<20?4:i<80?110:250);
+ const tone=measureSourceExposure(raw);
+ assert.equal(tone.shadow_tail,.2);assert.equal(tone.highlight_tail,.2);
+ const grade=planSceneGrades([{lighting_mood:'wonder'}])[0];
+ const p=protectSourceGrade(grade,tone);
+ assert.equal(p.exposure_protection,'highlight-tail+shadow-tail');
+ assert.ok(p.grade.contrast<=1.015);assert.ok(p.grade.brightness<=0);
+ assert.doesNotThrow(()=>gradingFilter(p.grade));
+ assert.equal(protectSourceGrade(grade,{...tone,highlight_tail:2}).exposure_protection,'unavailable');
 });

@@ -45,3 +45,14 @@ test('actual FFmpeg produces moving atmospheric detail without changing lower su
  assert.ok(lit>0,'overlay rendered');assert.ok(motion>0,'particles move');
  for(let n=0;n<4;n++)for(let y=700;y<854;y++)for(let x=0;x<480;x++){const i=n*bytes+y*480+x;assert.equal(raw[i],baseline[i]);}
 });
+
+test('close-up shots use fewer and fainter particles without changing timing',()=>{
+ const wide=atmospherePlan({...args,scene:{atmosphere:'embers',shot_size:'full'}});
+ const close=atmospherePlan({...args,scene:{atmosphere:'embers',shot_size:'close'}});
+ assert.equal(wide.particles.length,12);assert.equal(close.particles.length,6);
+ assert.equal(close.detail_protection,true);
+ assert.equal(close.frames,wide.frames);
+ for(let i=0;i<close.particles.length;i++)assert.ok(close.particles[i].alpha<wide.particles[i].alpha);
+ assert.doesNotThrow(()=>atmosphereFilter(close));
+ assert.equal(atmospherePlan({...args,scene:{atmosphere:'mist',visual_prompt:'Extreme close-up'}}).detail_protection,true);
+});
