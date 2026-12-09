@@ -46,3 +46,17 @@ test('AI Office overview keeps one set of IDs and uses honest inventory counts',
  assert.equal(r.total,3);assert.equal(r.counts.completed,1);assert.equal(r.counts.failed,1);assert.equal(r.counts.unknown,1);assert.equal(r.invalid,1);
  assert.equal(ctx.flOfficeInventory(Array(100).fill({id,status:'draft'})).truncated,true);
 });
+
+test('pipeline inspector validates reported rows and does not infer asset readiness',()=>{
+ for(const id of ['flPipelineProject','flPipelineRefresh','flPipelineNotice','flPipelineStages','flMediaDialog','flMediaTitle','flMediaClose','flMediaNotice','flMediaVideo'])assert.equal([...html.matchAll(new RegExp('id="'+id+'"','g'))].length,1);
+ const start=script.indexOf('function flPipelineRecords('),end=script.indexOf('function resetFlPipeline(',start);
+ assert.ok(start>=0&&end>start);
+ const ctx=vm.createContext({});
+ vm.runInContext(script.slice(start,end),ctx);
+ assert.equal(ctx.flPipelineRecords(null),null);
+ assert.equal(ctx.flPipelineRecords([{stage:'voice',status:'completed',count:-1}]),null);
+ assert.equal(ctx.flPipelineRecords([{stage:'voice',status:'completed',count:1},{stage:'voice',status:'completed',count:2}]),null);
+ const rows=ctx.flPipelineRecords([{stage:'visuals',status:'completed',count:9},{stage:'visuals',status:'failed',count:1}]);
+ assert.equal(rows.length,4);assert.equal(rows[2].counts.completed,9);assert.equal(rows[2].counts.failed,1);
+ assert.equal(Object.keys(rows[0].counts).length,0);
+});
