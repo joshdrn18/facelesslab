@@ -2990,13 +2990,14 @@ async function handle(request, env) {
         if(tagBytes+cost>500)return json({ok:false,error:"Combined YouTube tags must be 500 characters or fewer."},400);
         seenTags.add(key);tags.push(tag);tagBytes+=cost;
       }
-      if(!/^[a-f0-9-]{36}$/i.test(backupId)||!["youtube","tiktok"].includes(platform)||!title)return json({ok:false,error:"Choose a cloud video, platform, and title."},400);
+      if(!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(backupId)||!["youtube","tiktok"].includes(platform)||!title)return json({ok:false,error:"Choose a cloud video, platform, and title."},400);
+      if(body?.privacy!==undefined&&!["public","unlisted","private"].includes(body.privacy))return json({ok:false,error:"Invalid video privacy setting."},400);
       const selected=await selectSocialConnection(env,user.id,platform,body?.connection_id);
       const connection=selected.connection;
       if(!connection)return json({ok:false,error:selected.error},409);
       if(!connection)return json({ok:false,error:"Connect your "+platform+" account before preparing a post."},409);
       const key="users/"+user.id+"/rendered-backups/"+backupId+".mp4",object=await env.MEDIA.head(key);
-      if(!object)return json({ok:false,error:"Cloud video not found. Upload or render a video backup first."},404);
+      if(!object||(object.customMetadata?.ownerId&&object.customMetadata.ownerId!==user.id))return json({ok:false,error:"Cloud video not found. Upload or render a video backup first."},404);
       const id=crypto.randomUUID();
       const scheduledAtRaw=body?.scheduled_at;
       const scheduledAt=scheduledAtRaw?Math.floor(new Date(scheduledAtRaw).getTime()/1000):null;
@@ -3089,15 +3090,22 @@ async function handle(request, env) {
       }
       return json({ ok: true, backup: { id, title, size: object.size, duration, quality } }, 201);
     }
-    const backupMatch = path.match(/^\/api\/video-backups\/([a-f0-9-]+)$/i);
+    const backupMatch = path.match(/^\/api\/video-backups\/([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i);
     if (backupMatch && method === "GET") {
       const key = "users/" + user.id + "/rendered-backups/" + backupMatch[1] + ".mp4";
       const object = await env.MEDIA.get(key);
-      if (!object) return json({ ok: false, error: "Cloud backup not found." }, 404);
+      if (!object||(object.customMetadata?.ownerId&&object.customMetadata.ownerId!==user.id)) return json({ ok: false, error: "Cloud backup not found." }, 404);
       return new Response(object.body, { headers: { "content-type": "video/mp4", "content-length": String(object.size), "content-disposition": "attachment; filename=facelesslab-video.mp4", "cache-control": "private, no-store", "x-video-title": encodeURIComponent(object.customMetadata?.title || "FacelessLab video"), "x-video-duration": String(object.customMetadata?.duration || 0), "x-video-quality": String(object.customMetadata?.quality || 0), "access-control-expose-headers": "x-video-title, x-video-duration, x-video-quality" } });
     }
     if (backupMatch && method === "DELETE") {
-      const key = "users/" + user.id + "/rendered-backups/" + backupMatch[1] + ".mp4";
+      const backupId=backupMatch[1],key = "users/" + user.id + "/rendered-backups/" + backupId + ".mp4";
+      // Preserve any media still referenced by a draft, queued submission,
+      // unresolved provider outcome, or retryable failed job. Published and
+      // cancelled records alone do not require retaining the original file.
+      const reference=await env.DB.prepare("SELECT id FROM publish_jobs WHERE user_id=? AND backup_id=? AND status IN ('draft','queued','uploading','processing','failed') LIMIT 1").bind(user.id,backupId).first();
+      if(reference)return json({ok:false,error:"Cloud backup is still referenced by an unfinished publishing job. Review the job before deleting its media."},409);
+      const object=await env.MEDIA.head(key);
+      if(!object||(object.customMetadata?.ownerId&&object.customMetadata.ownerId!==user.id))return json({ok:false,error:"Cloud backup not found."},404);
       await env.MEDIA.delete(key);
       return json({ ok: true });
     }

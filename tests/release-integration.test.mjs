@@ -8,7 +8,7 @@ import worker from '../src/index.js';
 const migrations=new URL('../migrations/',import.meta.url);
 const files=readdirSync(migrations).filter(f=>f.endsWith('.sql')).sort();
 function apply(db,files){for(const f of files){try{db.exec(readFileSync(new URL(f,migrations),'utf8'));}catch(e){throw Error('Migration '+f+': '+e.message);}}}
-function environment(){
+function environment(mediaOverrides={}){
  const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys=ON');apply(db,files);
  const insert=db.prepare('INSERT INTO users(id,email,role) VALUES (?,?,?)');
  insert.run('u1','admin@example.test','admin');insert.run('u2','member@example.test','user');
@@ -16,7 +16,7 @@ function environment(){
  for(const id of ['u1','u2'])token.run(id,id,createHash('sha256').update(id).digest('hex'));
  const DB={prepare(sql){const stmt=db.prepare(sql);let args=[];const q={bind(...v){args=v;return q;},async first(){return stmt.get(...args)||null;},async all(){return {results:stmt.all(...args)};},async run(){return {meta:{changes:Number(stmt.run(...args).changes)}};}};return q;}};
  const forbidden=()=>{throw Error('Unexpected paid or external side effect');};
- const env={DB,MEDIA:{get:forbidden,put:forbidden},AI:{run:forbidden},JOBS:{send:forbidden}};
+ const env={DB,MEDIA:{get:forbidden,put:forbidden,head:forbidden,delete:forbidden,...mediaOverrides},AI:{run:forbidden},JOBS:{send:forbidden}};
  async function request(path,method='GET',body,token='u1'){
   const res=await worker.fetch(new Request('https://example.test'+path,{method,headers:{...(token?{authorization:'Bearer '+token}:{}),origin:'https://facelesslab.pages.dev','content-type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})}),env);
   return {status:res.status,data:await res.json().catch(()=>null),headers:res.headers};
@@ -175,4 +175,42 @@ test('growth engine uses actual authenticated routes and isolated saved channel 
    assert.equal(e.db.prepare('SELECT COUNT(*) AS n FROM '+table).get().n,count);
   }
  }finally{globalThis.fetch=originalFetch;e.db.close();}
+});
+
+test('backup deletion is owner-scoped and refuses unfinished publishing references',async()=>{
+ const id='11111111-1111-4111-8111-111111111111',key='users/u1/rendered-backups/'+id+'.mp4',objects=new Map([[key,{customMetadata:{ownerId:'u1'}}]]),deleted=[];
+ const e=environment({head:async k=>objects.get(k)||null,delete:async k=>{deleted.push(k);objects.delete(k);}});
+ try{
+  const path='/api/video-backups/'+id;
+  assert.equal((await e.request(path,'DELETE',undefined,'')).status,401);
+  assert.equal((await e.request(path,'DELETE',undefined,'u2')).status,404);
+  assert.equal(deleted.length,0);
+  const insert=e.db.prepare("INSERT INTO publish_jobs(id,user_id,backup_id,platform,title,status) VALUES (?,?,?,'youtube','Existing',?)");
+  insert.run('job','u1',id,'draft');
+  for(const status of ['draft','queued','uploading','processing','failed']){
+   e.db.prepare("UPDATE publish_jobs SET status=? WHERE id='job'").run(status);
+   assert.equal((await e.request(path,'DELETE')).status,409,status);
+   assert.equal(deleted.length,0);
+  }
+  e.db.prepare("UPDATE publish_jobs SET status='published' WHERE id='job'").run();
+  objects.set(key,{customMetadata:{ownerId:'u2'}});
+  assert.equal((await e.request(path,'DELETE')).status,404);
+  objects.set(key,{customMetadata:{ownerId:'u1'}});
+  insert.run('foreign-job','u2',id,'queued');
+  assert.equal((await e.request(path,'DELETE')).status,200);
+  assert.deepEqual(deleted,[key]);
+  assert.equal((await e.request(path,'DELETE')).status,404);
+  assert.equal(e.db.prepare('SELECT COUNT(*) AS n FROM publish_jobs').get().n,2);
+ }finally{e.db.close();}
+});
+test('publishing rejects malformed backup identifiers and unsupported privacy before any media or queue access',async()=>{
+ const e=environment();try{
+  const path='/api/publishing/jobs',body={backup_id:'11111111-1111-4111-8111-111111111111',platform:'youtube',title:'Draft'};
+  for(const privacy of ['PUBLIC','unknown',null,{},false]){
+   const r=await e.request(path,'POST',{...body,privacy});
+   assert.equal(r.status,400,JSON.stringify(r.data));
+  }
+  assert.equal((await e.request(path,'POST',{...body,backup_id:'-'.repeat(36)})).status,400);
+  assert.equal(e.db.prepare('SELECT COUNT(*) AS n FROM publish_jobs').get().n,0);
+ }finally{e.db.close();}
 });
