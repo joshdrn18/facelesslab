@@ -45,3 +45,16 @@ test('missing or low-sample retention is not imputed',()=>{
  assert.equal(x.median_average_view_percentage,null);
  assert.ok(x.ideas.every(i=>i.evidence.retention_score===null&&i.confidence==='limited'));
 });
+
+test('editorial strategy requests evidence before recommending a controlled experiment',()=>{
+ const sparse=buildContentIntelligence([video('a',1000)],[],'2026-12-07');
+ assert.equal(sparse.strategy.actions[0].kind,'collect_evidence');
+ const cohort=Array.from({length:5},(_,i)=>({...video(String(i),1000+i*100,20),engaged_views:300,average_view_percentage:70+i*5}));
+ const end='2026-12-07',daily=Array.from({length:14},(_,i)=>({date:new Date(Date.parse(end+'T00:00:00Z')-(13-i)*86400000).toISOString().slice(0,10),views:i<7?100:50}));
+ const x=buildContentIntelligence(cohort,daily,end);
+ assert.equal(x.strategy.review_only,true);
+ assert.equal(x.strategy.actions[0].kind,'controlled_experiment');
+ assert.equal(x.strategy.actions[0].source_video_id,x.ideas[0].source_video_id);
+ assert.ok(x.strategy.actions.some(a=>a.kind==='diagnose_decline'));
+ assert.ok(x.strategy.actions.some(a=>a.kind==='diversify'));
+});
