@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { performanceFeedback } from '../src/index.js';
+import { performanceFeedback, youtubeDurationSeconds, durationLearning } from '../src/index.js';
 const video=(id,percentage,engaged=200)=>({video_id:id,title:'Original '+id,engaged_views:engaged,average_view_percentage:percentage,average_view_duration:30,watch_minutes:100});
 test('insufficient and missing metrics never produce a recommendation',()=>{
  assert.equal(performanceFeedback([video('a',80),video('b',90),video('c',null)]).available,false);
@@ -26,4 +26,31 @@ test('duplicate video observations cannot inflate the learning cohort',()=>{
  assert.equal(r.available,false);
  assert.equal(r.eligible_videos,2);
  assert.equal(performanceFeedback([video('',80),video('b',80),video('c',80)]).available,false);
+});
+
+test('provider duration parsing rejects missing, zero and malformed metadata',()=>{
+ assert.equal(youtubeDurationSeconds('PT36S'),36);
+ assert.equal(youtubeDurationSeconds('PT1M'),60);
+ assert.equal(youtubeDurationSeconds('PT1M5.5S'),65.5);
+ for(const x of [null,'PT','P1D','PT0S','PT-5S','36','PT1MNaNS'])assert.equal(youtubeDurationSeconds(x),null);
+});
+test('duration learning compares eligible bands without picking a winner',()=>{
+ const rows=[...Array.from({length:3},(_,i)=>({...video('a'+i,90+i),duration_seconds:25})),...Array.from({length:3},(_,i)=>({...video('b'+i,70+i),duration_seconds:45,average_view_duration:35}))];
+ const r=durationLearning(rows);
+ assert.equal(r.available,true);
+ assert.equal(r.eligible_videos,6);
+ assert.equal(r.groups[0].median_view_percentage,91);
+ assert.equal(r.groups[2].median_watch_seconds,35);
+ assert.equal(r.review_only,true);
+ assert.equal(r.proposal.minimum_videos_per_variant,3);
+ assert.match(r.limitations,/not verified Shorts-only/);
+ assert.equal(performanceFeedback(rows).duration_learning.available,true);
+});
+test('missing actual duration, insufficient samples, duplicate IDs and low engagement cannot produce duration advice',()=>{
+ const rows=[{...video('a',100),duration_seconds:25},{...video('b',90),duration_seconds:25},{...video('c',85,99),duration_seconds:25},{...video('d',90),duration_seconds:45},{...video('e',90),duration_seconds:45},video('f',100),{...video('d',90),duration_seconds:45}];
+ const r=durationLearning(rows);
+ assert.equal(r.available,false);
+ assert.equal(r.eligible_videos,3);
+ assert.equal(r.groups[0].median_view_percentage,null);
+ assert.equal(r.proposal,null);
 });
