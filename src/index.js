@@ -1258,8 +1258,8 @@ async function processScriptQueueMessage(message, env) {
  if(job.type!=="generate_script"||!generationId||!projectId||!userId){message.ack();return;}
  const row=await env.DB.prepare("SELECT g.id,g.status,p.id AS project_id,p.title,p.topic,p.language,p.duration_seconds,p.style,p.parent_project_id,p.episode_number,p.continuity_json FROM generations g JOIN projects p ON p.id=g.project_id WHERE g.id=? AND g.project_id=? AND g.user_id=? AND p.user_id=? AND g.stage='script'").bind(generationId,projectId,userId,userId).first();
  if(!row||["completed","failed"].includes(row.status)){message.ack();return;}
+ if(!await claimScriptGeneration(env,generationId,userId)){message.ack();return;}
  try{
-  if(!await claimScriptGeneration(env,generationId,userId)){message.ack();return;}
   await env.DB.prepare("UPDATE projects SET status='processing',updated_at=unixepoch() WHERE id=? AND user_id=?").bind(projectId,userId).run();
   const project={...row,user_id:userId};
   const continuation=project.parent_project_id&&project.continuity_json?JSON.parse(project.continuity_json):null;
