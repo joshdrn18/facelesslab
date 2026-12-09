@@ -1085,6 +1085,28 @@ async function commandCenterSnapshot(env,now=Date.now()){
  return {checked_at:new Date(now).toISOString(),source:"D1 operational records; no live inference or billing probe",controls:{publishing_paused:env.PUBLISHING_PAUSED==="true",status_recovery_enabled:env.PUBLISH_STATUS_RECOVERY_ENABLED==="true",public_research_configured:env.YOUTUBE_RESEARCH_ENABLED==="true"&&Boolean(env.YOUTUBE_RESEARCH_API_KEY)},production,publishing,providers,budget,editorial,daily_report};
 }
 
+// Only actual provider contentDetails duration is accepted; never derive duration from retention.
+function youtubeDurationSeconds(value){
+ if(typeof value!=="string")return null;
+ const m=value.match(/^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?$/);
+ if(!m||!m.slice(1).some(Boolean))return null;
+ const n=Number(m[1]||0)*3600+Number(m[2]||0)*60+Number(m[3]||0);
+ return Number.isFinite(n)&&n>0&&n<=86400?n:null;
+}
+function durationLearning(videos){
+ const bins=[{label:"15–29s",min:15,max:30},{label:"30–44s",min:30,max:45},{label:"45–60s",min:45,max:60.001}];
+ const counts=new Map();
+ for(const v of Array.isArray(videos)?videos:[]){const id=String(v?.video_id||"").trim();if(id)counts.set(id,(counts.get(id)||0)+1);}
+ const eligible=(Array.isArray(videos)?videos:[]).filter(v=>counts.get(String(v?.video_id||"").trim())===1&&typeof v.duration_seconds==="number"&&Number.isFinite(v.duration_seconds)&&v.duration_seconds>=15&&v.duration_seconds<=60&&typeof v.engaged_views==="number"&&Number.isFinite(v.engaged_views)&&v.engaged_views>=100&&typeof v.average_view_percentage==="number"&&Number.isFinite(v.average_view_percentage)&&v.average_view_percentage>=0&&typeof v.average_view_duration==="number"&&Number.isFinite(v.average_view_duration)&&v.average_view_duration>0);
+ const median=values=>{const a=[...values].sort((x,y)=>x-y),i=Math.floor(a.length/2);return a.length%2?a[i]:(a[i-1]+a[i])/2;};
+ const groups=bins.map(b=>{
+  const rows=eligible.filter(v=>v.duration_seconds>=b.min&&v.duration_seconds<b.max);
+  return {label:b.label,video_count:rows.length,engaged_views:rows.reduce((n,v)=>n+v.engaged_views,0),median_view_percentage:rows.length>=3?Number(median(rows.map(v=>v.average_view_percentage)).toFixed(2)):null,median_watch_seconds:rows.length>=3?Number(median(rows.map(v=>v.average_view_duration)).toFixed(2)):null};
+ });
+ const comparable=groups.filter(g=>g.video_count>=3);
+ return {profile:"duration-learning-v2",available:comparable.length>=2,eligible_videos:eligible.length,groups,review_only:true,proposal:comparable.length>=2?{hypothesis:"Test two duration bands on original episodes while keeping hook format, topic and slot comparable.",minimum_videos_per_variant:3,minimum_engaged_views_per_video:100,primary_metric:"average_view_percentage",guardrail_metric:"average_view_duration",decision:"Manual review; do not select a winner from these observational groups."}:null,limitations:"Actual YouTube duration only; 15–60 second video cohort is not verified Shorts-only. Retention and watch seconds have different interpretations. Topic, format, audience mix, age and top-video selection may confound comparisons."};
+}
+
 function performanceFeedback(videos){
  const observed=n=>typeof n==="number"&&Number.isFinite(n)&&n>=0?n:null;
  const counts=new Map();
@@ -1093,13 +1115,13 @@ function performanceFeedback(videos){
  if(cohort.length<3)return {available:false,eligible_videos:cohort.length,reason:"Need at least three reported videos with 100 engaged views and watch metrics each.",experiments:[]};
  const median=values=>{const a=[...values].sort((x,y)=>x-y),i=Math.floor(a.length/2);return a.length%2?a[i]:(a[i-1]+a[i])/2;};
  const baseline=median(cohort.map(v=>v.average_view_percentage));
- const entries=cohort.map(v=>({video_id:v.video_id,title:v.title,engaged_views:v.engaged_views,average_view_percentage:v.average_view_percentage,average_view_duration:v.average_view_duration,watch_minutes:observed(v.watch_minutes),delta_percentage_points:Number((v.average_view_percentage-baseline).toFixed(1))})).sort((a,b)=>b.average_view_percentage-a.average_view_percentage);
+ const entries=cohort.map(v=>({video_id:v.video_id,title:v.title,engaged_views:v.engaged_views,average_view_percentage:v.average_view_percentage,average_view_duration:v.average_view_duration,duration_seconds:observed(v.duration_seconds),watch_minutes:observed(v.watch_minutes),delta_percentage_points:Number((v.average_view_percentage-baseline).toFixed(1))})).sort((a,b)=>b.average_view_percentage-a.average_view_percentage);
  const strongest=entries[0],weakest=entries.at(-1);
  const experiments=[];
  if(strongest.average_view_percentage-weakest.average_view_percentage>=10){
   experiments.push({name:"Opening and pacing",hypothesis:"A more direct opening and fewer redundant beats may improve average percentage viewed.",reference_video_id:strongest.video_id,comparison_video_id:weakest.video_id,change:"Test one opening style on a new original episode; hold duration range, format and publishing slot as consistent as possible.",metric:"average_view_percentage",minimum_engaged_views:100,minimum_videos_per_variant:3,decision:"Review matched-age observations manually. No automatic winner or publishing change."});
  }
- return {available:true,eligible_videos:entries.length,median_average_view_percentage:Number(baseline.toFixed(2)),videos:entries,experiments,limitations:"Descriptive comparison of reported top videos, not causal attribution. Average view percentage is not first-seconds retention or swipe rate; loops can exceed 100%. No automatic model training or strategy mutation."};
+ return {available:true,eligible_videos:entries.length,median_average_view_percentage:Number(baseline.toFixed(2)),videos:entries,duration_learning:durationLearning(cohort),experiments,limitations:"Descriptive comparison of reported top videos, not causal attribution. Average view percentage is not first-seconds retention or swipe rate; loops can exceed 100%. No automatic model training or strategy mutation."};
 }
 
 function learningWeeklyReport(rows,now=Date.now()){
@@ -2617,16 +2639,16 @@ async function handle(request, env) {
         };
         const metrics="views,likes,comments,shares,subscribersGained";
         const [totals,daily,top]=await Promise.all([queryReport({metrics}),queryReport({metrics,dimensions:"day",sort:"day"}),queryReport({metrics,dimensions:"video",sort:"-views",maxResults:"10"})]);
-        const topIds=top.map(v=>String(v.video||"")).filter(Boolean);let titles={};
+        const topIds=top.map(v=>String(v.video||"")).filter(Boolean);let titles={},durations={};
         if(topIds.length){
-          const videoUrl=new URL("https://www.googleapis.com/youtube/v3/videos");videoUrl.searchParams.set("part","snippet");videoUrl.searchParams.set("id",topIds.join(","));
+          const videoUrl=new URL("https://www.googleapis.com/youtube/v3/videos");videoUrl.searchParams.set("part","snippet,contentDetails");videoUrl.searchParams.set("id",topIds.join(","));
           const videoResponse=await fetch(videoUrl,{headers:{authorization:"Bearer "+access},signal:AbortSignal.timeout(12000)}),videoData=await videoResponse.json().catch(()=>({}));
-          if(videoResponse.ok)for(const item of videoData.items||[])titles[item.id]=item.snippet?.title||"Untitled video";
+          if(videoResponse.ok)for(const item of videoData.items||[]){titles[item.id]=item.snippet?.title||"Untitled video";durations[item.id]=youtubeDurationSeconds(item.contentDetails?.duration);}
         }
         const sum=totals[0]||{},n=k=>Math.max(0,Number(sum[k]||0)),views=n("views"),likes=n("likes"),comments=n("comments"),shares=n("shares");
         const observed=value=>value!==null&&value!==undefined&&value!==""&&Number.isFinite(Number(value))&&Number(value)>=0?Number(value):null;
         const dailyRows=daily.map(d=>({date:String(d.day||""),views:observed(d.views),likes:observed(d.likes),comments:observed(d.comments),subscribers_gained:observed(d.subscribersGained)}));
-        const topVideos=top.map(v=>({video_id:String(v.video||""),title:titles[String(v.video||"")]||"YouTube video",views:observed(v.views),likes:observed(v.likes),comments:observed(v.comments),shares:observed(v.shares),subscribers_gained:observed(v.subscribersGained)}));
+        const topVideos=top.map(v=>({video_id:String(v.video||""),title:titles[String(v.video||"")]||"YouTube video",duration_seconds:durations[String(v.video||"")]??null,views:observed(v.views),likes:observed(v.likes),comments:observed(v.comments),shares:observed(v.shares),subscribers_gained:observed(v.subscribersGained)}));
         // Optional watch-metric report. Failure must not hide existing analytics.
         let watchMetricsAvailable=false;
         if((saveSnapshot||url.searchParams.get("learning")==="true")&&topIds.length){
@@ -3595,7 +3617,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, textBudgetPreflight, textFailureDisposition, claimScriptGeneration, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, editorialConcepts, calendarInput, titleAndSeriesPlan, previewEditorialCalendar, editorialStrategy, calendarReadiness, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, authorizedSeriesEpisode, verifySeriesContinuation, pilotDeadlineExpired, expireProtectedQueuedJobs, dailyProductionReport, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, learningHistoryComparison, saveLearningSnapshot, selectSocialConnection };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, textBudgetPreflight, textFailureDisposition, claimScriptGeneration, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, editorialConcepts, calendarInput, titleAndSeriesPlan, previewEditorialCalendar, editorialStrategy, calendarReadiness, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, authorizedSeriesEpisode, verifySeriesContinuation, pilotDeadlineExpired, expireProtectedQueuedJobs, dailyProductionReport, commandCenterSnapshot, performanceFeedback, youtubeDurationSeconds, durationLearning, learningWeeklyReport, learningHistoryComparison, saveLearningSnapshot, selectSocialConnection };
 
 export default {
   async queue(batch, env) {
