@@ -1,0 +1,25 @@
+name: FacelessLab Autonomy Readiness Verification
+on:
+  push:
+    branches: ['phase7-autonomy-verification']
+    paths: ['.github/workflows/autonomy-readiness.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check coordinator and audit syntax
+        run: |
+          node --check scripts/audit-production-readiness.mjs
+          node --test tests/production-coordinator.test.mjs
+      - name: Read-only live production readiness
+        env:
+          FACELESSLAB_EMAIL: ${{ secrets.FACELESSLAB_EMAIL }}
+          FACELESSLAB_PASSWORD: ${{ secrets.FACELESSLAB_PASSWORD }}
+        run: node scripts/audit-production-readiness.mjs
