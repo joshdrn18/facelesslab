@@ -105,3 +105,30 @@ test('weekly growth refuses incomplete, duplicate, legacy or misaligned evidence
  assert.equal(learningWeeklyReport([{...current,report_json:JSON.stringify({available:true,videos:Array(6).fill(adaptiveRows()[0])})}],now).growth_intelligence.available,false);
  assert.equal(learningHistoryComparison([previous,recent],now).watch_guardrail.available,false);
 });
+
+test('adaptive review prioritizes aligned declining watch-time evidence and defers other factors',()=>{
+ const rows=adaptiveRows();
+ const current=adaptiveSnapshot();
+ const prior=adaptiveSnapshot({start_date:'2026-10-13',end_date:'2026-11-09',observed_at:previous.observed_at,report_json:JSON.stringify({available:true,videos:rows.map(v=>({...v,average_view_duration:v.average_view_duration+4}))})});
+ const r=adaptiveLearningStrategy([current,prior],[],now);
+ assert.equal(r.strategy_v3.evidence_status.history,'aligned');
+ assert.equal(r.strategy_v3.primary_review.factor,'hook');
+ assert.equal(r.strategy_v3.primary_review.priority,'review');
+ assert.equal(r.strategy_v3.primary_review.evidence.watch_guardrail.direction,'lower');
+ assert.ok(r.strategy_v3.deferred_factors.includes('duration'));
+ assert.equal(r.strategy_v3.evidence_status.hook_curve,'not_in_saved_snapshot');
+ assert.equal(r.strategy_v3.automatic_changes,false);
+ const pending=adaptiveLearningStrategy([current,prior],[{status:'planned'}],now);
+ assert.equal(pending.strategy_v3.primary_review,null);
+ assert.deepEqual(pending.strategy_v3.deferred_factors,[]);
+});
+test('adaptive review cannot borrow a historical trend from a different reporting window',()=>{
+ const rows=adaptiveRows();
+ const current=adaptiveSnapshot({start_date:'2026-11-09',end_date:'2026-12-06'});
+ const laterWindow=adaptiveSnapshot({observed_at:now/1000-3600,report_json:JSON.stringify({available:true,videos:rows.map(v=>({...v,average_view_percentage:v.average_view_percentage-20}))})});
+ const prior=adaptiveSnapshot({start_date:'2026-10-12',end_date:'2026-11-08',observed_at:previous.observed_at});
+ const r=adaptiveLearningStrategy([current,laterWindow,prior],[],now);
+ assert.equal(r.available,true);assert.equal(r.strategy_v3.evidence_status.history,'unavailable');
+ assert.match(r.strategy_v3.history_reason,/does not align/);
+ assert.ok(!r.recommendations.some(x=>x.priority==='review'));
+});
