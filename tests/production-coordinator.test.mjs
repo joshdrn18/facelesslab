@@ -123,7 +123,7 @@ test('resource preflight is deferred until saved assets and checkpoint inventory
  const slot=source.indexOf('const slotGate=');
  const assets=source.indexOf('const checkpoint=inspectSavedAssets(');
  const backup=source.indexOf('recoveredBackup=findCheckpoint(');
- const preflight=source.indexOf('await runResourcePreflight();',audit+90);
+ const preflight=source.indexOf('await runResourcePreflight();',backup);
  const window=source.indexOf('const remaining=publishingWindow(',preflight);
  const render=source.indexOf('workdir=await mkdtemp(');
  assert.ok(audit>=0&&audit<slot&&slot<assets&&assets<backup&&backup<preflight&&preflight<window&&window<render);
@@ -226,4 +226,32 @@ test('private preview is pinned to Part 24, saved assets, budget and no publishi
  assert.ok(workflow.includes("FACELESSLAB_PREVIEW_EPISODE: '24'"));
  assert.ok(!workflow.includes('upload-artifact'));
  assert.ok(workflow.includes('group: facelesslab-auto-production'));
+});
+
+import {planPart25Draft} from '../scripts/production-coordinator.mjs';
+test('draft buffer creates only one Part 25 with exact published lineage and completed Part 24',()=>{
+ const anchor=id(20),projects=[{id:anchor,episode_number:20}];
+ const jobs=[],connections=[{id:id(99),platform:'youtube',status:'active'}];
+ for(let n=21;n<=24;n++){
+  projects.push({id:id(n),parent_project_id:id(n-1),episode_number:n,status:'completed'});
+  if(n<=23)jobs.push({platform:'youtube',title:'Part '+n+': fixture',connection_id:id(99),status:'published',privacy:'public',provider_post_id:'fixture'+n});
+ }
+ assert.deepEqual(planPart25Draft(projects,jobs,connections,anchor),{accepted:true,action:'create_draft',parentId:id(24),episode:25});
+ const draft={id:id(25),parent_project_id:id(24),episode_number:25,status:'draft'};
+ assert.equal(planPart25Draft([...projects,draft],jobs,connections,anchor).action,'reuse');
+ for(const p of [[...projects,{...draft,parent_project_id:id(23)}],[...projects,draft,{...draft,id:id(26)}],[...projects,{id:id(26),episode_number:26}],projects.map(x=>x.episode_number===24?{...x,status:'draft'}:x)])assert.equal(planPart25Draft(p,jobs,connections,anchor).accepted,false);
+ for(const title of ['Part 25','Part 25: fixture','Kenji — Part 26'])assert.equal(planPart25Draft(projects,[...jobs,{platform:'youtube',title,status:'queued'}],connections,anchor).accepted,false);
+ assert.equal(planPart25Draft(projects,jobs,[],anchor).accepted,false);
+});
+test('draft-only route has one guarded continuation call, fresh budget, and bypasses production',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const source=await readFile(new URL('../scripts/auto-produce.mjs',import.meta.url),'utf8');
+ const start=source.indexOf(' if(bufferDraftOnly){\n  const inspect=async');
+ const end=source.indexOf(' if(!returnAudit){',start);
+ assert.ok(start>=0&&end>start);
+ const isolated=source.slice(start,end);
+ assert.ok(isolated.indexOf('await runResourcePreflight()')<isolated.indexOf("api(allowedDraftPath,'POST',{})"));
+ assert.ok(isolated.includes('returnAudit=true;'));
+ assert.ok(source.includes("path!==allowedDraftPath||draftPosted"));
+ assert.ok(!/generate-|publishing\/jobs','POST|video-backups','POST/.test(isolated));
 });

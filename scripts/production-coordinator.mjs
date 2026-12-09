@@ -213,3 +213,18 @@ export function inspectQueueUsageEvidence(audit,now=Date.now()){
  if(total===null)return unavailable('lookback_empty_or_invalid');
  return {value:total,basis:'reported_seven_day_total_against_daily_limit',reason:null};
 }
+
+/** One draft, anchored to the exact completed unpublished Part 24. */
+export function planPart25Draft(projects,jobs,connections,anchor){
+ const blocked=reason=>({accepted:false,action:'none',reason});
+ const plan=planProductionBuffer(projects,jobs,connections,anchor,3);
+ if(!plan.complete||plan.lastConfirmed!==23||plan.candidates[0]?.episode!==24)return blocked('part24_lineage_unverified');
+ const parentId=plan.candidates[0].projectId;
+ const parents=projects.filter(p=>p.id===parentId);
+ if(parents.length!==1||parents[0].status!=='completed')return blocked('parent_not_completed');
+ if(jobs.some(j=>j.platform==='youtube'&&Number(String(j.title||'').match(/\bPart\s+(\d+)\b/i)?.[1]||0)>=24))return blocked('existing_series_job_requires_review');
+ const target=projects.filter(p=>Number(p.episode_number)===25);
+ if(target.length===1&&target[0].parent_project_id===parentId&&plan.candidates[1]?.projectId===target[0].id)return {accepted:true,action:'reuse',parentId,projectId:target[0].id};
+ if(target.length!==0||plan.reason!=='missing_project'||plan.candidates.length!==1||projects.some(p=>Number(p.episode_number)>25))return blocked('target_or_future_lineage_ambiguous');
+ return {accepted:true,action:'create_draft',parentId,episode:25};
+}

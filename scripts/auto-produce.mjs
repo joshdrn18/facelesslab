@@ -1,5 +1,5 @@
 import { publishingWindow } from './publishing-window.mjs';
-import { inspectSavedAssets, validateProductionQuality, seriesEpisode, selectSavedSeriesEpisode, validatePublicPublishingHealth, inspectPublishingSlot, readBoundedMedia, resolveRunnerAuthorization, validateCheckpointDownload, validateCheckpointPresence, sumVerifiedResourceMetric, inspectResourceEvidence, inspectQueueUsageEvidence } from './production-coordinator.mjs';
+import { inspectSavedAssets, validateProductionQuality, seriesEpisode, selectSavedSeriesEpisode, validatePublicPublishingHealth, inspectPublishingSlot, readBoundedMedia, resolveRunnerAuthorization, validateCheckpointDownload, validateCheckpointPresence, sumVerifiedResourceMetric, inspectResourceEvidence, inspectQueueUsageEvidence, planPart25Draft } from './production-coordinator.mjs';
 import { renderSavedEpisode, RENDER_PROFILE } from './render-saved-episode.mjs';
 import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -10,11 +10,14 @@ import { inspectMedia } from './media-quality-inspector.mjs';
 const BASE='https://facelesslab-api.joshdrn18.workers.dev', SITE='https://facelesslab.pages.dev/';
 const email=process.env.FACELESSLAB_EMAIL,password=process.env.FACELESSLAB_PASSWORD;
 const mode=process.env.FACELESSLAB_MODE||'private';
-if(!email||!password||!['public','private','render-only','budget-audit','preview-only'].includes(mode))throw new Error('Missing or invalid configuration');
+if(!email||!password||!['public','private','render-only','budget-audit','preview-only','buffer-draft-only'].includes(mode))throw new Error('Missing or invalid configuration');
 const anchor='1e64e2f0-7d59-41b4-999b-1d992da26b0a';
 const pilotOnly=process.env.FACELESSLAB_PILOT_ONLY==='true';
 const authorizedEpisode=resolveRunnerAuthorization(process.env);
 const previewOnly=mode==='preview-only';
+const bufferDraftOnly=mode==='buffer-draft-only';
+if(bufferDraftOnly&&(!pilotOnly||process.env.FACELESSLAB_BUFFER_DRAFT_EPISODE!=='25'))throw Error('Explicit Part 25 draft target required');
+let allowedDraftPath=null,draftPosted=false;
 if(previewOnly&&(!pilotOnly||process.env.FACELESSLAB_PREVIEW_EPISODE!=='24'))throw Error('Private preview requires the explicit saved Part 24 target');
 const reuseOnly=previewOnly||mode==='render-only'||(mode==='public'&&pilotOnly);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -31,6 +34,10 @@ if(mode==='public'){
 }
 let token,browser,workdir,returnAudit=false;
 async function api(path,method='GET',body){
+ if(bufferDraftOnly&&method!=='GET'&&!(method==='POST'&&['/api/auth/login','/api/auth/logout'].includes(path))){
+  if(method!=='POST'||path!==allowedDraftPath||draftPosted)throw Error('Buffer draft blocks unauthorized mutation');
+  draftPosted=true;
+ }
  if(previewOnly&&method!=='GET'&&!(method==='POST'&&['/api/auth/login','/api/auth/logout'].includes(path)))throw Error('Private preview blocks API mutation');
  const res=await fetch(BASE+path,{method,headers:{'content-type':'application/json',...(token?{authorization:'Bearer '+token}:{})},...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(30000)});
  const data=await res.json().catch(()=>({}));
@@ -85,8 +92,8 @@ async function runResourcePreflight(){
   const headroomSafe=Object.entries(limits).every(([key,max])=>Number.isFinite(metrics[key])&&metrics[key]<max)&&metrics.r2InfrequentBytes===0;
   const evidence=inspectResourceEvidence(b,resourceAudit);
   console.log('Production resource preflight: '+JSON.stringify({metrics,limits,metricErrors,planSafe,headroomSafe,evidence,queueEvidence,checkedAt:resourceAudit.checked_at||null}));
-  if((mode==='public'||previewOnly)&&(!planSafe||!headroomSafe||!evidence.accepted||resourceAudit.ok!==true))throw Error('Production resource audit incomplete or safety buffer reached; no production started');
-  if((mode==='public'||previewOnly)&&(!summary.billingAvailable||!summary.aiAnalyticsAvailable||!Number.isSafeInteger(summary.billingRecords)||summary.billingRecords<=0||summary.billedCost!==0||!Number.isFinite(summary.neurons)||summary.neurons<0||summary.neurons>=6000))throw new Error('Budget data unavailable or safety threshold reached; production blocked');
+  if((mode==='public'||previewOnly||bufferDraftOnly)&&(!planSafe||!headroomSafe||!evidence.accepted||resourceAudit.ok!==true))throw Error('Production resource audit incomplete or safety buffer reached; no production started');
+  if((mode==='public'||previewOnly||bufferDraftOnly)&&(!summary.billingAvailable||!summary.aiAnalyticsAvailable||!Number.isSafeInteger(summary.billingRecords)||summary.billingRecords<=0||summary.billedCost!==0||!Number.isFinite(summary.neurons)||summary.neurons<0||summary.neurons>=6000))throw new Error('Budget data unavailable or safety threshold reached; production blocked');
  }
 try{
  token=(await api('/api/auth/login','POST',{email,password})).token;
@@ -98,6 +105,33 @@ try{
   if(!gate.accepted)throw Error('Publishing safety gate: '+gate.reasons.join(', ')+'; no upload queued');
  }
  if(mode==='budget-audit'){await runResourcePreflight();returnAudit=true;}
+ if(bufferDraftOnly){
+  const inspect=async()=>{
+   const [p,j,c]=await Promise.all(['/api/projects','/api/publishing/jobs','/api/publishing/connections'].map(path=>api(path)));
+   const plan=planPart25Draft(p.projects,j.jobs,c.connections,anchor);
+   if(!plan.accepted)throw Error('Part 25 buffer blocked: '+plan.reason);
+   return plan;
+  };
+  const initial=await inspect(),root='/api/projects/'+initial.parentId;
+  const [script,voice,visuals,subtitles]=await Promise.all(['script','voice','visuals','subtitles'].map(stage=>api(root+'/'+stage)));
+  const assets=inspectSavedAssets(script,voice,visuals,subtitles);
+  if(!assets.ready)throw Error('Part 24 saved assets incomplete; no draft created');
+  if(initial.action==='reuse'){
+   console.log('Part 25 buffer draft exists; no mutation.');
+  }else{
+   await runResourcePreflight();
+   const fresh=await inspect();
+   if(fresh.action!=='create_draft'||fresh.parentId!==initial.parentId)throw Error('Part 25 draft inventory changed; inspect next run');
+   allowedDraftPath=root+'/continue';
+   const created=(await api(allowedDraftPath,'POST',{})).project;
+   allowedDraftPath=null;
+   if(!created?.id||created.status!=='draft'||Number(created.episode_number)!==25||created.parent_project_id!==initial.parentId)throw Error('Part 25 creation outcome unverified; do not retry blindly');
+   const final=await inspect();
+   if(final.action!=='reuse'||final.projectId!==created.id)throw Error('Part 25 final inventory changed; do not retry blindly');
+   console.log('Part 25 buffer draft verified: '+JSON.stringify({episode:25,status:created.status,noInference:true,noPublishing:true,projectId:created.id}));
+  }
+  returnAudit=true;
+ }
  if(!returnAudit){
  const con=(await api('/api/publishing/connections')).connections||[];
  const activeYouTube=con.filter(c=>c.platform==='youtube'&&c.status==='active');
