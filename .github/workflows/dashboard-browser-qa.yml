@@ -1,0 +1,36 @@
+name: FacelessLab Dashboard Browser QA
+on:
+  pull_request:
+    branches: [main]
+    paths: ['public/**','scripts/qa-dashboard-browser.mjs','.github/workflows/dashboard-browser-qa.yml']
+  push:
+    branches: [main]
+    paths: ['public/**','scripts/qa-dashboard-browser.mjs','.github/workflows/dashboard-browser-qa.yml']
+permissions:
+  contents: read
+concurrency:
+  group: dashboard-qa-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  chromium:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install pinned browser test dependency
+        run: npm install --no-save --package-lock=false playwright@1.56.1
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Test responsive dashboard with isolated synthetic records
+        run: node scripts/qa-dashboard-browser.mjs
+      - name: Preserve synthetic QA screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: facelesslab-dashboard-qa
+          path: qa-artifacts/
+          if-no-files-found: ignore
+          retention-days: 3
