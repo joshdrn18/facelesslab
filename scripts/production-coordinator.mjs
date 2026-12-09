@@ -228,3 +228,14 @@ export function planPart25Draft(projects,jobs,connections,anchor){
  if(target.length!==0||plan.reason!=='missing_project'||plan.candidates.length!==1||projects.some(p=>Number(p.episode_number)>25))return blocked('target_or_future_lineage_ambiguous');
  return {accepted:true,action:'create_draft',parentId,episode:25};
 }
+
+/** Local reservations are not evidence of a free provider account. */
+export function inspectBufferScriptGate(snapshot,confirmedFreePlan,now=Date.now()){
+ const reasons=[],providers=snapshot?.providers,b=snapshot?.budget;
+ if(confirmedFreePlan!==true)reasons.push('external_provider_free_plan_unverified');
+ const primary=Array.isArray(providers)?providers.filter(p=>p?.name==='primary'):[];
+ const fallback=Array.isArray(providers)?providers.filter(p=>p?.name==='fallback'):[];
+ if(snapshot?.ok!==true||primary.length!==1||fallback.length!==1||providers.length!==2||primary[0].configuration!=='eligible'||primary[0].model!=='openai/gpt-oss-20b'||primary[0].health!=='healthy'||primary[0].cooldown_until!==null||fallback[0].configuration!=='disabled')reasons.push('provider_not_ready');
+ if(!b||b.utc_date!==new Date(now).toISOString().slice(0,10)||b.request_cap!==30||b.completion_token_cap!==90000||!Number.isSafeInteger(b.requests)||b.requests<0||b.requests+2>30||!Number.isSafeInteger(b.reserved_completion_tokens)||b.reserved_completion_tokens<0||b.reserved_completion_tokens+9500>90000)reasons.push('text_reservation_headroom_unverified');
+ return {accepted:reasons.length===0,reasons};
+}
