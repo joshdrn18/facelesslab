@@ -16,7 +16,7 @@ import {planTransitions,transitionGraph} from './scene-transitions.mjs';
 import {planComposition,compositionFilter} from './scene-composition.mjs';
 import {planSoundDesign,synthesizeSoundWav} from './sound-design.mjs';
 
-export const RENDER_PROFILE = 'native-cinematic-v23';
+export const RENDER_PROFILE = 'native-cinematic-v25';
 // Resolve a bounded camera vocabulary from the storyboard, never raw filter text.
 export function sceneDirection(scene,index){
  const hint=String(scene?.camera_direction||'').toLowerCase().trim();
@@ -73,6 +73,8 @@ export function planEditorialPacing(scenes,frames,fps,motion){
  });
 }
 export const AUDIO_MASTER_FILTER='loudnorm=I=-16:TP=-1.5:LRA=7,aresample=48000';
+// Remove low-frequency rumble before mixing, without modifying narration timing.
+export const NARRATION_FILTER='highpass=f=65:p=2';
 export function allocateSceneFrames(weights, seconds, fps=30) {
   if(!Array.isArray(weights)||!weights.length||weights.length>20||weights.some(w=>!Number.isFinite(w)||w<=0))throw Error('Invalid scene weights');
   if(!Number.isFinite(seconds)||seconds<1||seconds>181||![24,30].includes(fps))throw Error('Invalid render duration or FPS');
@@ -221,7 +223,7 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
   const frames=allocateSceneFrames(aligned||scenes.map(s=>Number(s.weight)),seconds,fps);
   const editorial=planEditorialPacing(scenes,frames,fps,motion);
   const transitions=planTransitions(scenes,frames,fps);
-  const soundPlan=soundDesign===true?planSoundDesign(scenes,frames,fps):{profile:'procedural-sfx-v1',events:[]};
+  const soundPlan=soundDesign===true?planSoundDesign(scenes,frames,fps,cues):{profile:'procedural-sfx-v3',events:[],speech_timing:'disabled'};
   const work=await mkdtemp(join(tmpdir(),'faceless-native-'));
   try{
     const list=[];
@@ -282,7 +284,7 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
     const mixed=soundPlan.events.length>0;
     if(mixed){
       await writeFile(join(work,'foley.wav'),synthesizeSoundWav(soundPlan));
-      const graph='[1:a]aresample=48000,aformat=channel_layouts=stereo,asplit=2[narration][key];[2:a]aformat=channel_layouts=stereo[fx];[fx][key]sidechaincompress=threshold=0.025:ratio=6:attack=15:release=180[ducked];[narration][ducked]amix=inputs=2:duration=first:normalize=0,'+AUDIO_MASTER_FILTER+'[master]';
+      const graph='[1:a]'+NARRATION_FILTER+',aresample=48000,aformat=channel_layouts=stereo,asplit=2[narration][key];[2:a]aformat=channel_layouts=stereo,highpass=f=85,lowpass=f=6000[fx];[fx][key]sidechaincompress=threshold=0.025:ratio=6:attack=15:release=180[ducked];[narration][ducked]amix=inputs=2:duration=first:normalize=0,'+AUDIO_MASTER_FILTER+'[master]';
       args.push('-i','foley.wav','-filter_complex',graph,'-map','0:v:0','-map','[master]');
     }else args.push('-map','0:v:0','-map','1:a:0');
     if(cues?.length){
@@ -291,12 +293,12 @@ export async function renderCinematic({scenes,voicePath,cues,outputPath,quality=
       args.push('-vf','ass=captions.ass','-filter_threads','1','-c:v','libx264','-threads','2','-preset','fast','-crf','20');
     }else args.push('-c:v','copy');
     args.push('-c:a','aac','-b:a','160k');
-    if(!mixed)args.push('-af',AUDIO_MASTER_FILTER);
+    if(!mixed)args.push('-af',NARRATION_FILTER+','+AUDIO_MASTER_FILTER);
     args.push('-t',String(seconds),'-movflags','+faststart',output);
     ffmpeg(args,work);
     const rendered=probe(output),v=rendered.streams?.find(s=>s.codec_type==='video'),a=rendered.streams?.find(s=>s.codec_type==='audio');
     if(!v||!a||v.width!==width||v.height!==height||v.codec_name!=='h264'||Math.abs(Number(rendered.format.duration)-seconds)>.15)throw Error('Native render validation failed');
     ffmpeg(['-xerror','-i',output,'-f','null','-'],work);
-    return {profile:RENDER_PROFILE,width,height,fps,performance:{elapsed_ms:Math.round(performance.now()-started),scene_timings:timings,render_speed:Number((seconds*1000/Math.max(1,performance.now()-started)).toFixed(3))},grading:{profile:'source-aware-color-v3',moods:grades.map(g=>g.mood),source_tones:tonalReport},atmosphere:{profile:'restrained-atmosphere-v3',scenes:atmosphereReport},transitions:{profile:'frame-preserving-v3',boundaries:transitions},composition:{profile:'shot-aware-crop-budget-v3',scenes:compositionReport},depth:{layered_scenes:depthReport.length,flat_scenes:scenes.length-depthReport.length,details:depthReport},similarity,editorial:{profile:'editorial-pacing-v1',scenes:editorial},scene_timing:aligned?'verified-word-timestamps':'weighted-estimate',audio_mastering:{target_lufs:-16,true_peak_target_db:-1.5},sound_design:{profile:soundPlan.profile,enabled:soundDesign===true,mixed,ducking:mixed?'speech-sidechain':null,events:soundPlan.events},frames:frames.reduce((a,b)=>a+b,0),duration:Number(rendered.format.duration),bytes:(await stat(output)).size};
+    return {profile:RENDER_PROFILE,width,height,fps,performance:{elapsed_ms:Math.round(performance.now()-started),scene_timings:timings,render_speed:Number((seconds*1000/Math.max(1,performance.now()-started)).toFixed(3))},grading:{profile:'source-aware-color-v3',moods:grades.map(g=>g.mood),source_tones:tonalReport},atmosphere:{profile:'restrained-atmosphere-v3',scenes:atmosphereReport},transitions:{profile:'frame-preserving-v3',processing:'bounded-prefix',boundaries:transitions},composition:{profile:'shot-aware-crop-budget-v3',scenes:compositionReport},depth:{layered_scenes:depthReport.length,flat_scenes:scenes.length-depthReport.length,details:depthReport},similarity,editorial:{profile:'editorial-pacing-v1',scenes:editorial},scene_timing:aligned?'verified-word-timestamps':'weighted-estimate',audio_mastering:{profile:'narration-first-v3',target_lufs:-16,true_peak_target_db:-1.5,rumble_highpass_hz:65},sound_design:{profile:soundPlan.profile,enabled:soundDesign===true,mixed,ducking:mixed?'speech-sidechain':null,speech_timing:soundPlan.speech_timing,events:soundPlan.events},frames:frames.reduce((a,b)=>a+b,0),duration:Number(rendered.format.duration),bytes:(await stat(output)).size};
   }finally{await rm(work,{recursive:true,force:true});}
 }

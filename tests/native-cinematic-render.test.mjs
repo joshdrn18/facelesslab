@@ -4,7 +4,7 @@ import { mkdtemp,rm,stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { planSoundDesign,synthesizeSoundWav } from '../scripts/sound-design.mjs';
+import { planSoundDesign,synthesizeSoundWav,speechIntervals } from '../scripts/sound-design.mjs';
 import { allocateSceneFrames,cameraFilter,cameraTravel,buildCaptionAss,renderCinematic,sceneDirection,transitionFrames,AUDIO_MASTER_FILTER,sceneMotion,sceneGrade,planEditorialPacing } from '../scripts/native-cinematic-render.mjs';
 
 test('scene frames cover exact total without gaps or rounding drift',()=>{
@@ -147,4 +147,21 @@ test('camera travel is duration aware and bounded at 24 and 30 fps',()=>{
   assert.ok(!cameraFilter(480,854,fps,6,0,'dynamic','push').includes('perspective'));
  }
  assert.throws(()=>cameraTravel({fps:25,frames:30}));
+});
+
+test('foley uses verified speech intervals conservatively and preserves scene timing',()=>{
+ const scenes=[{visual_prompt:'A thunderclap'}],frames=[120],fps=30;
+ const silent=planSoundDesign(scenes,frames,fps,[{start:2,end:3,text:'Later'}]);
+ const talking=planSoundDesign(scenes,frames,fps,[{start:0,end:1,text:'Now'}]);
+ const unknown=planSoundDesign(scenes,frames,fps,[{start:1,end:0}]);
+ assert.equal(silent.events[0].start,talking.events[0].start);
+ assert.equal(silent.events[0].duration,talking.events[0].duration);
+ assert.equal(silent.events[0].gain,1);
+ assert.equal(talking.events[0].gain,.55);
+ assert.equal(unknown.events[0].gain,.65);
+ assert.equal(unknown.events[0].speech_overlap,null);
+ const peak=plan=>{const b=synthesizeSoundWav(plan),v=new DataView(b.buffer);let p=0;for(let i=44;i<b.length;i+=2)p=Math.max(p,Math.abs(v.getInt16(i,true)));return p;};
+ assert.ok(peak(talking)<peak(silent));
+ assert.throws(()=>synthesizeSoundWav({...talking,events:[{...talking.events[0],gain:2}]}));
+ const [[a,b]]=speechIntervals([{start:1,end:2,text:'Hello',words:[{start:1.2,end:1.4,word:'Hello'}]}],4);assert.ok(Math.abs(a-1.12)<1e-8&&Math.abs(b-1.52)<1e-8);
 });
