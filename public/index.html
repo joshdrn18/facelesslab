@@ -1063,6 +1063,27 @@ textarea{line-height:1.65}
 /* Recovery and channel management — scoped responsive workspace */
 .fl-ops-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px}.fl-ops-card{padding:14px;background:#121b2c;border:1px solid #34425e;border-radius:12px;min-width:0}.fl-ops-card h4{margin:0 0 7px;overflow-wrap:anywhere}.fl-ops-card p{font-size:12px;color:#b5c2d8;overflow-wrap:anywhere}.fl-ops-card button{min-height:42px}.fl-ops-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid #34425e;font-size:12px}.fl-ops-row span{min-width:0;overflow-wrap:anywhere}.fl-ops-row strong{flex-shrink:0}.fl-ops-warning{border-left:3px solid #f5bd66;padding:9px 12px;background:#272332;color:#f1dfc4;border-radius:7px;margin:8px 0;font-size:12px}
 @media(max-width:650px){.fl-ops-grid{grid-template-columns:minmax(0,1fr)}}
+/* Final responsive pass: tablet navigation must never disappear. */
+.app,.main,.side,.top-heading,.userbox{min-width:0}.main{overflow-wrap:anywhere}
+.nav a:focus-visible,.fl-office button:focus-visible,.fl-pipeline button:focus-visible{outline:2px solid #a18aff;outline-offset:2px}
+@media(max-width:850px){
+ .app{grid-template-columns:minmax(0,1fr)}
+ .side{display:block!important;position:sticky;top:0;z-index:20;width:100%;max-width:100%;height:auto;min-height:0;padding:9px 12px;border-right:0;border-bottom:1px solid #34415d}
+ .side .brand{padding:0 5px 6px;margin:0;font-size:16px}
+ .side .navlabel,.sidebottom{display:none}
+ .side nav{display:flex;overflow-x:auto;gap:6px;max-width:100%;padding:3px 2px 5px;scrollbar-width:thin}
+ .side nav a{flex:0 0 auto;min-height:44px;white-space:nowrap;align-items:center;font-size:12px;padding:9px 12px;margin:0}
+ .main{max-width:100%;padding:18px clamp(12px,3vw,24px) 36px}
+ .fl-office-toolbar button,.fl-retention-toolbar button,.fl-pipeline-head button{min-height:44px}
+ .fl-pipeline-head select,.fl-retention-toolbar select{flex-basis:180px;min-width:0}
+}
+@media(max-width:480px){
+ .top{flex-wrap:wrap}.top-heading,.userbox{width:100%}.userbox{justify-content:space-between;align-items:center}
+ .user-meta{flex:1;min-width:0}.user-email{max-width:100%}
+ .userbox .secondary,.userbox .avatar-button{min-height:44px}
+ .fl-office-toolbar button{min-width:0}.fl-pipeline-head select,.fl-retention-toolbar select{width:100%;flex-basis:100%}
+ .fl-pipeline-head button,.fl-retention-toolbar button{width:100%}
+}
 </style>
 </head>
 <body>
@@ -1508,8 +1529,9 @@ function navigateTo(view,updateHash=true){
  if($("pageSubtitle"))$("pageSubtitle").textContent=meta.subtitle;
  if($("pageContext"))$("pageContext").textContent=meta.context;
  const main=document.querySelector(".main");if(main)main.dataset.view=view;
- document.querySelectorAll(".nav a[data-view]").forEach(a=>a.classList.toggle("active",a.dataset.view===view));
+ document.querySelectorAll(".nav a[data-view]").forEach(a=>{const active=a.dataset.view===view;a.classList.toggle("active",active);if(active)a.setAttribute("aria-current","page");else a.removeAttribute("aria-current");});
  if(view==="publishing"){refreshPublishing().catch(()=>{});refreshEditorialBacklog().catch(()=>{});}
+ if(view==="projects"&&flProjectListDirty){flProjectListDirty=false;renderProjectList();for(const p of cachedProjects)loadSavedScript(p.id);}
  if(view==="admin")refreshAdminPanel().catch(()=>{});
  if(updateHash&&location.hash!=="#"+view)history.replaceState(null,"","#"+view);
  window.scrollTo({top:0,behavior:"smooth"});
@@ -1944,18 +1966,22 @@ function renderFlOffice(rows){
 $("flOffice")?.addEventListener("click",event=>{
  const nav=event.target.closest("[data-office-view]"),project=event.target.closest("[data-office-project]");
  if(nav){navigateTo(nav.dataset.officeView);return;}
- if(project&&/^[a-f0-9-]{36}$/i.test(project.dataset.officeProject)){navigateTo("projects");const input=$("projectSearch");if(input){input.value="";renderProjectList();}const el=$("script-btn-"+project.dataset.officeProject);el?.scrollIntoView({block:"center"});el?.focus();}
+ if(project&&/^[a-f0-9-]{36}$/i.test(project.dataset.officeProject)){navigateTo("projects");const input=$("projectSearch");if(input?.value){input.value="";renderProjectList();for(const p of cachedProjects)loadSavedScript(p.id);}const el=$("script-btn-"+project.dataset.officeProject);el?.scrollIntoView({block:"center"});el?.focus();}
 });
-let flOfficeRefreshEpoch=0;
+let flOfficeRefreshEpoch=0,flProjectListDirty=false;
 $("flOfficeRefresh")?.addEventListener("click",async()=>{
  const b=$("flOfficeRefresh"),epoch=++flOfficeRefreshEpoch,session=token;b.disabled=true;
- try{const d=await api("/api/projects");if(epoch===flOfficeRefreshEpoch&&session===token&&Array.isArray(d.projects)){cachedProjects=d.projects;renderFlOffice(d.projects);renderProjectList();}}catch{if(epoch===flOfficeRefreshEpoch&&session===token)renderFlOffice(null);}finally{b.disabled=false;}
+ try{const d=await api("/api/projects");if(epoch===flOfficeRefreshEpoch&&session===token&&Array.isArray(d.projects)){cachedProjects=d.projects;renderFlOffice(d.projects);flProjectListDirty=true;$("projectCount").textContent=cachedProjects.length;$("videoCount").textContent=cachedProjects.filter(p=>p.status==="completed").length;}}catch{if(epoch===flOfficeRefreshEpoch&&session===token)renderFlOffice(null);}finally{b.disabled=false;}
 });
 
 async function refreshProjects() {
+ const session=token,epoch=++flOfficeRefreshEpoch;
  try {
   const data = await api("/api/projects");
-  cachedProjects = data.projects || [];
+  if(session!==token||epoch!==flOfficeRefreshEpoch)return;
+  if(!Array.isArray(data.projects))throw Error("Project inventory unavailable.");
+  cachedProjects = data.projects;
+  flProjectListDirty=false;
   renderFlOffice(data.projects);
   $("projectCount").textContent = cachedProjects.length;
   $("videoCount").textContent = cachedProjects.filter(p => p.status === "completed").length;
@@ -1963,7 +1989,7 @@ async function refreshProjects() {
   $("billingVideos").textContent = cachedProjects.filter(p => p.status === "completed").length;
   renderProjectList();
   await Promise.all(cachedProjects.map(p => loadSavedScript(p.id)));
- } catch (error) { renderFlOffice(null); $("projectList").innerHTML = '<div class="empty">' + escapeHtml(error.message) + '</div>'; }
+ } catch (error) { if(session===token&&epoch===flOfficeRefreshEpoch){renderFlOffice(null);$("projectCount").textContent="—";$("videoCount").textContent="—";$("projectList").innerHTML = '<div class="empty">' + escapeHtml(error.message) + '</div>';} }
 }
 function renderProjectList() {
  const query = ($("projectSearch")?.value || "").trim().toLowerCase();
@@ -3435,7 +3461,7 @@ $("passwordForm").addEventListener("submit",async(event)=>{
  finally{button.disabled=false;button.textContent="Update password";}
 });
 $("logoutBtn").addEventListener("click", async () => {
- closeFlMedia();flPipelineEpoch++;flResourceEpoch++;flRetentionEpoch++;flRecoveryEpoch++;flChannelEpoch++;$("flRecoveryItems").textContent="";$("multiChannelSummary").textContent="";
+ closeFlMedia();flOfficeRefreshEpoch++;flPipelineEpoch++;flResourceEpoch++;flRetentionEpoch++;flRecoveryEpoch++;flChannelEpoch++;$("flRecoveryItems").textContent="";$("multiChannelSummary").textContent="";
  try { await api("/api/auth/logout", { method: "POST" }); } catch {}
  token = ""; localStorage.removeItem("facelesslab_token"); currentUser = null;
  $("appScreen").classList.add("hidden"); $("authScreen").classList.remove("hidden"); $("authForm").reset(); setAuthMode("login");
