@@ -1484,13 +1484,40 @@ async function updateProductionScheduleForPublishJob(env,jobId,status,errorMessa
   }
 }
 
-function validatePilotPublish(body,user,scheduledAt,now){
+function validatePilotPublish(body,user,scheduledAt,now,authorizedEpisode=21){
  if(body?.production_key===undefined&&body?.publish_deadline_at===undefined)return null;
  const deadline=Math.floor(Date.parse(String(body?.publish_deadline_at||""))/1000);
  const slot=new Date(scheduledAt*1000);
- if(user?.role!=="admin"||body.production_key!=="facelesslab:kenji:part:21"||body.platform!=="youtube"||body.privacy!=="public"||!/^Part\s+21\s*:/i.test(String(body.title||""))||!Number.isInteger(scheduledAt)||scheduledAt<=now||scheduledAt-now>5400||![5,13].includes(slot.getUTCHours())||slot.getUTCMinutes()!==0||slot.getUTCSeconds()!==0||deadline!==scheduledAt+300)return false;
+ if(!Number.isSafeInteger(authorizedEpisode)||authorizedEpisode<21||authorizedEpisode>9999||user?.role!=="admin"||body.production_key!=="facelesslab:kenji:part:"+authorizedEpisode||body.platform!=="youtube"||body.privacy!=="public"||Number(String(body.title||"").match(/^Part\s+(\d+)\s*:/i)?.[1])!==authorizedEpisode||!Number.isInteger(scheduledAt)||scheduledAt<=now||scheduledAt-now>5400||![5,13].includes(slot.getUTCHours())||slot.getUTCMinutes()!==0||slot.getUTCSeconds()!==0||deadline!==scheduledAt+300)return false;
  return {key:body.production_key,deadline};
 }
+// Continuation is disabled by default and permits one explicitly selected episode.
+function authorizedSeriesEpisode(env){
+ const raw=String(env.FACELESSLAB_AUTHORIZED_EPISODE||"");
+ if(env.FACELESSLAB_CONTINUATION_ENABLED!=="true"||!/^\d{2,4}$/.test(raw))return 21;
+ const episode=Number(raw);
+ return Number.isSafeInteger(episode)&&episode>=23&&episode<=9999?episode:21;
+}
+async function verifySeriesContinuation(env,userId,connectionId,episode,projectId,object){
+ if(episode===21)return true;
+ if(!/^[a-f0-9-]{36}$/i.test(String(projectId||"")))return false;
+ const title=String(object?.customMetadata?.title||"");
+ if(!/^FL-CP-native-cinematic-v[0-9]+-[a-f0-9-]{36}-[a-f0-9]{64}$/i.test(title)||!title.includes("-"+projectId+"-")||object.customMetadata.ownerId!==userId||Number(object.customMetadata.quality)!==720)return false;
+ const project=await env.DB.prepare("SELECT id,parent_project_id,episode_number FROM projects WHERE id=? AND user_id=? AND episode_number=?").bind(projectId,userId,episode).first();
+ if(!project?.parent_project_id)return false;
+ // Trace the actual parent chain to the known Part 21 anchor; reject gaps.
+ let parentId=project.parent_project_id;
+ for(let n=episode-1;n>=21;n--){
+  if(episode-21>100)return false;
+  const p=await env.DB.prepare("SELECT id,parent_project_id FROM projects WHERE id=? AND user_id=? AND episode_number=?").bind(parentId,userId,n).first();
+  if(!p)return false;
+  if(n===21&&p.id!=="f0e787d4-8084-44f5-9f45-3888c2e7b256")return false;
+  parentId=p.parent_project_id;
+ }
+ const predecessors=(await env.DB.prepare("SELECT title,status,privacy,provider_post_id FROM publish_jobs WHERE user_id=? AND connection_id=? AND platform='youtube' AND title LIKE ? LIMIT 10").bind(userId,connectionId,"Part "+(episode-1)+":%").all()).results||[];
+ return predecessors.length===1&&predecessors[0].status==="published"&&predecessors[0].privacy==="public"&&Boolean(predecessors[0].provider_post_id);
+}
+
 function pilotDeadlineExpired(job,now=Math.floor(Date.now()/1000)){
  const value=job?.publish_deadline_at;
  if(value==null)return Boolean(job?.production_key);
@@ -2636,15 +2663,18 @@ async function handle(request, env) {
       const scheduledAtRaw=body?.scheduled_at;
       const scheduledAt=scheduledAtRaw?Math.floor(new Date(scheduledAtRaw).getTime()/1000):null;
       if(scheduledAtRaw&&(!Number.isFinite(scheduledAt)||scheduledAt<=Math.floor(Date.now()/1000)))return json({ok:false,error:"Choose a future date and time for scheduled publishing."},400);
-      const pilot=validatePilotPublish(body,user,scheduledAt,Math.floor(Date.now()/1000));
+      const authorizedEpisode=authorizedSeriesEpisode(env);
+      const pilot=validatePilotPublish(body,user,scheduledAt,Math.floor(Date.now()/1000),authorizedEpisode);
       if(pilot===false)return json({ok:false,error:"Invalid authorized pilot key or publishing deadline."},400);
       if(pilot){
         const active=await env.DB.prepare("SELECT COUNT(*) AS count FROM social_connections WHERE user_id=? AND platform='youtube' AND status='active'").bind(user.id).first();
         if(Number(active?.count)!==1)return json({ok:false,error:"Automated pilot requires exactly one active YouTube channel. Review channel configuration first."},409);
+        if(!await verifySeriesContinuation(env,user.id,connection.id,authorizedEpisode,body?.project_id,object))return json({ok:false,error:"Continuation lineage, predecessor publication or saved checkpoint could not be verified."},409);
       }
       const initialStatus=scheduledAt?"queued":"draft";
       if(pilot){
-        const claim=await env.DB.prepare("INSERT INTO publish_jobs (id,user_id,backup_id,platform,connection_id,title,description,hashtags,tags_json,privacy,scheduled_at,status,production_key,publish_deadline_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING").bind(id,user.id,backupId,platform,connection.id,title,description,hashtags,JSON.stringify(tags),String(body?.privacy||"private"),scheduledAt,initialStatus,pilot.key,pilot.deadline).run();
+        const dayStart=Math.floor((scheduledAt+25200)/86400)*86400-25200;
+        const claim=await env.DB.prepare("INSERT INTO publish_jobs (id,user_id,backup_id,platform,connection_id,title,description,hashtags,tags_json,privacy,scheduled_at,status,production_key,publish_deadline_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM publish_jobs WHERE user_id=? AND platform='youtube' AND (title LIKE ? OR scheduled_at=?)) AND (SELECT COUNT(*) FROM publish_jobs WHERE user_id=? AND platform='youtube' AND privacy='public' AND COALESCE(scheduled_at,created_at)>=? AND COALESCE(scheduled_at,created_at)<?)<2 ON CONFLICT DO NOTHING").bind(id,user.id,backupId,platform,connection.id,title,description,hashtags,JSON.stringify(tags),String(body?.privacy||"private"),scheduledAt,initialStatus,pilot.key,pilot.deadline,user.id,"Part "+authorizedEpisode+":%",scheduledAt,user.id,dayStart,dayStart+86400).run();
         if(Number(claim.meta?.changes||0)!==1)return json({ok:false,error:"Pilot publishing record already exists; inspect it before retrying."},409);
       }else await env.DB.prepare("INSERT INTO publish_jobs (id,user_id,backup_id,platform,connection_id,title,description,hashtags,tags_json,privacy,scheduled_at,status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)").bind(id,user.id,backupId,platform,connection.id,title,description,hashtags,JSON.stringify(tags),String(body?.privacy||"private"),scheduledAt,initialStatus).run();
       if(scheduledAt){
@@ -3521,7 +3551,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, textBudgetPreflight, textFailureDisposition, claimScriptGeneration, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, editorialConcepts, calendarInput, titleAndSeriesPlan, previewEditorialCalendar, editorialStrategy, calendarReadiness, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, expireProtectedQueuedJobs, dailyProductionReport, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot, selectSocialConnection };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, textBudgetPreflight, textFailureDisposition, claimScriptGeneration, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, editorialConcepts, calendarInput, titleAndSeriesPlan, previewEditorialCalendar, editorialStrategy, calendarReadiness, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, authorizedSeriesEpisode, verifySeriesContinuation, pilotDeadlineExpired, expireProtectedQueuedJobs, dailyProductionReport, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot, selectSocialConnection };
 
 export default {
   async queue(batch, env) {
