@@ -1087,7 +1087,9 @@ async function commandCenterSnapshot(env,now=Date.now()){
 
 function performanceFeedback(videos){
  const observed=n=>typeof n==="number"&&Number.isFinite(n)&&n>=0?n:null;
- const cohort=(Array.isArray(videos)?videos:[]).filter(v=>observed(v.engaged_views)!==null&&v.engaged_views>=100&&observed(v.average_view_percentage)!==null&&observed(v.average_view_duration)!==null&&v.average_view_duration>0);
+ const counts=new Map();
+ for(const v of Array.isArray(videos)?videos:[]){const id=typeof v?.video_id==="string"?v.video_id.trim():"";if(id)counts.set(id,(counts.get(id)||0)+1);}
+ const cohort=(Array.isArray(videos)?videos:[]).filter(v=>typeof v?.video_id==="string"&&counts.get(v.video_id.trim())===1&&observed(v.engaged_views)!==null&&v.engaged_views>=100&&observed(v.average_view_percentage)!==null&&observed(v.average_view_duration)!==null&&v.average_view_duration>0);
  if(cohort.length<3)return {available:false,eligible_videos:cohort.length,reason:"Need at least three reported videos with 100 engaged views and watch metrics each.",experiments:[]};
  const median=values=>{const a=[...values].sort((x,y)=>x-y),i=Math.floor(a.length/2);return a.length%2?a[i]:(a[i-1]+a[i])/2;};
  const baseline=median(cohort.map(v=>v.average_view_percentage));
@@ -1109,6 +1111,46 @@ function learningWeeklyReport(rows,now=Date.now()){
  if(!first||report?.available!==true)return {available:false,reason:"No eligible saved 28-day watch report collected during the last seven days."};
  return {available:true,observed_at:Number(first.observed_at),start_date:first.start_date,end_date:first.end_date,eligible_videos:report.eligible_videos,median_average_view_percentage:report.median_average_view_percentage,experiments:report.experiments||[],note:"Latest saved 28-day report collected this week; not a seven-day performance measurement or a causal comparison."};
 }
+// Compare only non-overlapping equal-length reporting periods with shared videos.
+// This is descriptive evidence, not an A/B experiment or a causal effect estimate.
+function learningHistoryComparison(rows,now=Date.now()){
+ const unavailable=reason=>({profile:"learning-history-v2",available:false,reason,review_only:true});
+ const date=value=>{
+  if(typeof value!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(value))return NaN;
+  const t=Date.parse(value+"T00:00:00Z");
+  return Number.isFinite(t)&&new Date(t).toISOString().slice(0,10)===value?t:NaN;
+ };
+ const valid=[];
+ for(const row of Array.isArray(rows)?rows:[]){
+  const start=date(row?.start_date),end=date(row?.end_date),observed=Number(row?.observed_at)*1000;
+  if(Number(row?.range_days)!==28||!Number.isFinite(start)||!Number.isFinite(end)||end-start!==27*86400000||!Number.isFinite(observed)||observed<=end||observed>now)continue;
+  let report;try{report=JSON.parse(row.report_json);}catch{continue;}
+  if(report?.available!==true||!Array.isArray(report.videos))continue;
+  const ids=new Map(),duplicates=new Set();
+  for(const v of report.videos){
+   const id=typeof v?.video_id==="string"?v.video_id.trim():"";
+   if(!id)continue;
+   if(ids.has(id))duplicates.add(id);
+   ids.set(id,v);
+  }
+  for(const id of duplicates)ids.delete(id);
+  for(const [id,v] of ids)if(typeof v.engaged_views!=="number"||!Number.isFinite(v.engaged_views)||v.engaged_views<100||typeof v.average_view_percentage!=="number"||!Number.isFinite(v.average_view_percentage)||v.average_view_percentage<0)ids.delete(id);
+  if(ids.size>=3)valid.push({start,end,observed,ids,start_date:row.start_date,end_date:row.end_date});
+ }
+ valid.sort((a,b)=>b.end-a.end||b.observed-a.observed);
+ const latest=valid[0];
+ if(!latest)return unavailable("No eligible saved 28-day report with three unique videos.");
+ if(now-latest.observed>7*86400000)return unavailable("Latest eligible observation is older than seven days.");
+ const earlier=valid.find(v=>v.end<latest.start);
+ if(!earlier)return unavailable("Need a non-overlapping earlier 28-day report.");
+ const shared=[...latest.ids.keys()].filter(id=>earlier.ids.has(id));
+ if(shared.length<3)return unavailable("Need at least three shared videos with 100 engaged views in both reporting windows.");
+ const median=values=>{const x=[...values].sort((a,b)=>a-b),i=Math.floor(x.length/2);return x.length%2?x[i]:(x[i-1]+x[i])/2;};
+ const videos=shared.map(id=>({video_id:id,earlier_average_view_percentage:earlier.ids.get(id).average_view_percentage,latest_average_view_percentage:latest.ids.get(id).average_view_percentage,delta_percentage_points:Number((latest.ids.get(id).average_view_percentage-earlier.ids.get(id).average_view_percentage).toFixed(2))}));
+ const delta=Number(median(videos.map(v=>v.delta_percentage_points)).toFixed(2));
+ return {profile:"learning-history-v2",available:true,review_only:true,earlier:{start_date:earlier.start_date,end_date:earlier.end_date},latest:{start_date:latest.start_date,end_date:latest.end_date},shared_videos:videos.length,median_paired_delta_percentage_points:delta,direction:delta>=5?"higher":delta<=-5?"lower":"within_review_band",videos,limitations:"Descriptive comparison of shared videos over non-overlapping 28-day windows. Audience mix, video age, reporting delay and top-video selection may differ. Not a causal experiment, first-seconds retention measure, or automatic strategy change."};
+}
+
 async function saveLearningSnapshot(env,{userId,connectionId,days,startDate,endDate,report,now=Date.now()}){
  if(report?.available!==true)return null;
  const id=crypto.randomUUID(),observedAt=Math.floor(now/1000);
@@ -2532,7 +2574,7 @@ async function handle(request, env) {
       const rows=await env.DB.prepare("SELECT id,range_days,start_date,end_date,report_json,observed_at FROM learning_snapshots WHERE user_id=? AND connection_id=? ORDER BY observed_at DESC LIMIT 60").bind(user.id,connection.id).all();
       const snapshots=(rows.results||[]).map(r=>({id:r.id,range_days:r.range_days,start_date:r.start_date,end_date:r.end_date,observed_at:r.observed_at,report:JSON.parse(r.report_json)}));
       const experiments=await env.DB.prepare("SELECT e.id,e.snapshot_id,e.proposal_index,e.proposal_json,e.status,e.review_note,e.updated_at FROM learning_experiments e JOIN learning_snapshots s ON s.id=e.snapshot_id WHERE e.user_id=? AND s.user_id=? AND s.connection_id=? AND e.status<>'archived' ORDER BY e.updated_at DESC LIMIT 100").bind(user.id,user.id,connection.id).all();
-      return json({ok:true,snapshots,weekly:learningWeeklyReport(rows.results||[]),experiments:(experiments.results||[]).map(e=>({id:e.id,snapshot_id:e.snapshot_id,proposal_index:e.proposal_index,proposal:JSON.parse(e.proposal_json),status:e.status,review_note:e.review_note,updated_at:e.updated_at}))});
+      return json({ok:true,snapshots,weekly:learningWeeklyReport(rows.results||[]),history_comparison:learningHistoryComparison(rows.results||[]),experiments:(experiments.results||[]).map(e=>({id:e.id,snapshot_id:e.snapshot_id,proposal_index:e.proposal_index,proposal:JSON.parse(e.proposal_json),status:e.status,review_note:e.review_note,updated_at:e.updated_at}))});
     }
     if(path==="/api/content/learning/experiments"&&method==="POST"){
       const body=await request.json().catch(()=>null),snapshotId=String(body?.snapshot_id||""),index=Number(body?.proposal_index);
@@ -3553,7 +3595,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, textBudgetPreflight, textFailureDisposition, claimScriptGeneration, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, editorialConcepts, calendarInput, titleAndSeriesPlan, previewEditorialCalendar, editorialStrategy, calendarReadiness, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, authorizedSeriesEpisode, verifySeriesContinuation, pilotDeadlineExpired, expireProtectedQueuedJobs, dailyProductionReport, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot, selectSocialConnection };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, textBudgetPreflight, textFailureDisposition, claimScriptGeneration, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, editorialConcepts, calendarInput, titleAndSeriesPlan, previewEditorialCalendar, editorialStrategy, calendarReadiness, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, authorizedSeriesEpisode, verifySeriesContinuation, pilotDeadlineExpired, expireProtectedQueuedJobs, dailyProductionReport, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, learningHistoryComparison, saveLearningSnapshot, selectSocialConnection };
 
 export default {
   async queue(batch, env) {
