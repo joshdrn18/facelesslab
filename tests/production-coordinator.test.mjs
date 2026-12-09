@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {inspectSavedAssets,validateProductionQuality,selectSavedSeriesEpisode,seriesEpisode,validatePublicPublishingHealth,inspectPublishingSlot,readBoundedMedia,planProductionBuffer,resolveRunnerAuthorization,inspectIntegratedReadiness,validateCheckpointDownload,validateCheckpointPresence,sumVerifiedResourceMetric,inspectResourceEvidence} from '../scripts/production-coordinator.mjs';
+import {inspectSavedAssets,validateProductionQuality,selectSavedSeriesEpisode,seriesEpisode,validatePublicPublishingHealth,inspectPublishingSlot,readBoundedMedia,planProductionBuffer,resolveRunnerAuthorization,inspectIntegratedReadiness,validateCheckpointDownload,validateCheckpointPresence,sumVerifiedResourceMetric,inspectResourceEvidence,inspectQueueUsageEvidence} from '../scripts/production-coordinator.mjs';
 const id=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
 function fixture(){
  return [{status:'completed',generation_id:id(1),script:{scenes:[{scene:2},{scene:1}]}},{status:'completed',generation_id:id(2),voice:{generation_id:id(2),bytes:1024}},{visuals:[{scene_number:1,generation_id:id(3),bytes:2048},{scene_number:2,generation_id:id(4),bytes:2048}]},{generation_id:id(5),subtitles:{cues:[{start:0,end:2,text:'Original caption'}]}}];
@@ -194,4 +194,15 @@ test('resource evidence requires fresh timestamps, current AI day and explicit U
  assert.equal(inspectResourceEvidence({...bill,ai_analytics:{...bill.ai_analytics,period_to:'2026-12-09'}},audit,now).accepted,false);
  assert.equal(inspectResourceEvidence(bill,{...audit,r2_storage:{...audit.r2_storage,checked_at:'2026-12-10T03:00:00Z'}},now).accepted,false);
  assert.equal(inspectResourceEvidence(bill,{...audit,checked_at:null},now).accepted,false);
+});
+
+test('queue usage only accepts an explicit current-day metric or a complete wider reported aggregate',()=>{
+ const now=Date.parse('2026-12-10T05:00:00Z'),at=new Date(now).toISOString(),metric=n=>({success:true,rows:[{sum:{billableOperations:n}}]}),empty={success:true,rows:[]};
+ const wider={...metric(42),profile:'queue-reported-seven-day-v4',period_from:'2026-12-04T00:00:00.000Z',period_to:at,scope:'account',includes_current_utc_day:true};
+ const audit={checked_at:at,queues_daily:empty,queues_lookback:wider};
+ assert.deepEqual(inspectQueueUsageEvidence(audit,now),{value:42,basis:'reported_seven_day_total_against_daily_limit',reason:null});
+ assert.equal(inspectQueueUsageEvidence({...audit,queues_daily:metric(0)},now).value,0);
+ assert.equal(inspectQueueUsageEvidence({...audit,queues_daily:metric(7000)},now).value,7000);
+ assert.equal(inspectQueueUsageEvidence({...audit,queues_lookback:{...wider,...metric(8000)}},now).value,8000);
+ for(const patch of [{queues_daily:{success:false}},{queues_daily:metric(-1)},{queues_lookback:null},{queues_lookback:{...wider,rows:[]}},{queues_lookback:{...wider,scope:'single_queue'}},{queues_lookback:{...wider,period_from:'2026-12-05T00:00:00.000Z'}},{queues_lookback:{...wider,period_to:'2026-12-10T04:59:00.000Z'}},{checked_at:'2026-12-10T04:00:00.000Z'}])assert.equal(inspectQueueUsageEvidence({...audit,...patch},now).value,null);
 });

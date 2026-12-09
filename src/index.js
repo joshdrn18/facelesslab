@@ -2189,7 +2189,16 @@ async function handle(request, env) {
             }catch{}
           }
         }
-        return json({ok:true,checked_at:end,r2_month_operations:r2,workers_daily:workers,d1_daily:d1,queues_daily:queues,r2_storage:storageMetric});
+        // An empty current-day result is not a verified zero. A nonempty
+        // wider account-level observation can screen against the SAME daily
+        // threshold conservatively, without inventing a daily count.
+        let queueLookback=null;
+        if(queues.success===true&&Array.isArray(queues.rows)&&queues.rows.length===0){
+          const from=new Date(Date.parse(day+"T00:00:00Z")-6*86400000).toISOString();
+          const metric=await readMetric("queueMessageOperationsAdaptiveGroups",range(from.slice(0,10)),"sum { billableOperations }");
+          queueLookback={...metric,profile:"queue-reported-seven-day-v4",period_from:from,period_to:end,scope:"account",includes_current_utc_day:true};
+        }
+        return json({ok:true,checked_at:end,r2_month_operations:r2,workers_daily:workers,d1_daily:d1,queues_daily:queues,queues_lookback:queueLookback,r2_storage:storageMetric});
       }
 
       if (path === "/api/admin/cloudflare-billing" && method === "GET") {
