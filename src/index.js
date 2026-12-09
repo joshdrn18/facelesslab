@@ -1858,7 +1858,9 @@ async function handle(request, env) {
         }
         async function readRest(endpoint){
           try {
-            const r=await fetch("https://api.cloudflare.com/client/v4/accounts/"+accountId+endpoint,{headers,signal:AbortSignal.timeout(12000)});
+            // Only the exact account-level R2 metrics endpoint may use the dedicated read-only credential.
+            const restHeaders=endpoint==="/r2/metrics"&&env.CF_R2_METRICS_TOKEN?{authorization:"Bearer "+env.CF_R2_METRICS_TOKEN,accept:"application/json"}:headers;
+            const r=await fetch("https://api.cloudflare.com/client/v4/accounts/"+accountId+endpoint,{headers:restHeaders,signal:AbortSignal.timeout(12000)});
             const p=await r.json();
             return r.ok&&p.success===true?{success:true,result:p.result}:{success:false,http_status:r.status,error:String(p.errors?.[0]?.message||"Unavailable").slice(0,200)};
           }catch(e){return {success:false,error:String(e?.message||e).slice(0,200)};}
