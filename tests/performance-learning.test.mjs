@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { performanceFeedback, youtubeDurationSeconds, durationLearning } from '../src/index.js';
+import { performanceFeedback, youtubeDurationSeconds, durationLearning, inspectAudienceRetention } from '../src/index.js';
 const video=(id,percentage,engaged=200)=>({video_id:id,title:'Original '+id,engaged_views:engaged,average_view_percentage:percentage,average_view_duration:30,watch_minutes:100});
 test('insufficient and missing metrics never produce a recommendation',()=>{
  assert.equal(performanceFeedback([video('a',80),video('b',90),video('c',null)]).available,false);
@@ -53,4 +53,26 @@ test('missing actual duration, insufficient samples, duplicate IDs and low engag
  assert.equal(r.eligible_videos,3);
  assert.equal(r.groups[0].median_view_percentage,null);
  assert.equal(r.proposal,null);
+});
+
+const retentionVideo={video_id:'test-video',duration_seconds:40,engaged_views:200};
+const curve=()=>Array.from({length:100},(_,i)=>({elapsedVideoTimeRatio:(i+1)/100,audienceWatchRatio:i<9?1.2:i<49?.8:.6}));
+test('actual retention curve reports opening and aggregate drops without clipping replays',()=>{
+ const r=inspectAudienceRetention(curve(),retentionVideo);
+ assert.equal(r.available,true);
+ assert.equal(r.curve.length,100);
+ assert.equal(r.opening.first_watch_ratio,1.2);
+ assert.equal(r.opening.near_three_seconds,3.2);
+ assert.equal(r.review_only,true);
+ assert.equal(r.largest_decreases[0].watch_ratio_change_pp,-40);
+ assert.match(r.limitations,/not individual viewer exits/);
+});
+test('retention rejects missing segments, duplicates, malformed metrics and insufficient samples',()=>{
+ const rows=curve();
+ assert.equal(inspectAudienceRetention(rows.slice(1),retentionVideo).available,false);
+ assert.equal(inspectAudienceRetention([...rows.slice(1),rows[1]],retentionVideo).available,false);
+ assert.equal(inspectAudienceRetention([{...rows[0],audienceWatchRatio:null},...rows.slice(1)],retentionVideo).available,false);
+ assert.equal(inspectAudienceRetention(rows,{...retentionVideo,engaged_views:99}).available,false);
+ assert.equal(inspectAudienceRetention(rows,{...retentionVideo,duration_seconds:null}).available,false);
+ assert.equal(inspectAudienceRetention([{...rows[0],elapsedVideoTimeRatio:0},...rows.slice(1)],retentionVideo).available,false);
 });
