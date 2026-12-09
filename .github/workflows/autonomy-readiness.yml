@@ -1,7 +1,7 @@
 name: FacelessLab Autonomy Readiness Verification
 on:
   push:
-    branches: ['phase7-autonomy-verification']
+    branches: ['phase7-autonomy-verification', 'part23-readiness-verification']
     paths: ['.github/workflows/autonomy-readiness.yml']
 permissions:
   contents: read
