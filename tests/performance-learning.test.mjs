@@ -20,3 +20,10 @@ test('small difference does not generate a winner or strategy change',()=>{
  assert.equal(r.available,true);
  assert.equal(r.experiments.length,0);
 });
+
+test('duplicate video observations cannot inflate the learning cohort',()=>{
+ const r=performanceFeedback([video('a',100),video('a',95),video('b',80),video('c',70)]);
+ assert.equal(r.available,false);
+ assert.equal(r.eligible_videos,2);
+ assert.equal(performanceFeedback([video('',80),video('b',80),video('c',80)]).available,false);
+});
