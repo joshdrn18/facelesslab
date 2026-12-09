@@ -1,4 +1,4 @@
-import { inspectSavedAssets } from './production-coordinator.mjs';
+import { inspectSavedAssets, validateProductionQuality } from './production-coordinator.mjs';
 import { renderSavedEpisode, RENDER_PROFILE } from './render-saved-episode.mjs';
 import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -213,7 +213,9 @@ try{
  if(Math.abs(Number(audio.duration||duration)-duration)>2)throw new Error('Audio/video duration mismatch');
  const quality=nativeQuality??inspectMedia(file,{width:720,height:1280,fps:30});
  console.log('Media quality gate: '+JSON.stringify(quality));
- if(!quality.passed)throw Error('Media quality gate rejected video: '+quality.errors.join(', ')+'; no backup or upload queued');
+ const decision=validateProductionQuality(quality);
+ console.log('Production quality decision: '+JSON.stringify(decision));
+ if(!decision.accepted)throw Error('Media quality gate rejected video: '+decision.reasons.join(', ')+'; no backup or upload queued');
  console.log('Native media verification: '+JSON.stringify({width:video.width,height:video.height,duration,audio:audio.codec_name,video:video.codec_name,size:Number(result.format.size)}));
  if(mode==='render-only'){
   console.log('Render-only pilot passed; no new AI, backup or publishing requests allowed.');
