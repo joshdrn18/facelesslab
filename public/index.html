@@ -1031,6 +1031,16 @@ textarea{line-height:1.65}
 .subtitle-export-actions{display:flex;gap:7px;flex-wrap:wrap;margin-top:10px}
 .subtitle-cue-copy textarea{min-height:58px}
 @media(max-width:700px){.subtitle-export-actions button{flex:1 1 42%}}
+/* Phase 9: learning workspace — scoped, responsive, no global layout overrides */
+.fl-learn-workspace{margin:16px 0 0;border:1px solid #353e56;border-radius:18px;background:linear-gradient(145deg,#1a2032,#101725 75%);padding:clamp(14px,2.5vw,24px);min-width:0}
+.fl-learn-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;margin-bottom:16px}
+.fl-learn-heading h4{font-size:20px;letter-spacing:-.5px;margin:6px 0}.fl-learn-heading p{margin:0;color:#aab5c9;font-size:12px}
+.fl-learn-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.fl-learn-tile{background:#101725;border:1px solid #303a50;border-radius:12px;padding:14px;min-width:0}
+.fl-learn-tile span{font-size:11px;color:#aeb9cf;display:block}.fl-learn-tile strong{font-size:clamp(17px,2vw,23px);line-height:1.3;display:block;margin:7px 0;overflow-wrap:anywhere}.fl-learn-tile small{font-size:11px;color:#aeb9cf}
+.fl-learn-section{margin-top:14px;border-top:1px solid #344057;padding-top:14px;min-width:0}.fl-learn-section h5{font-size:14px;margin:0 0 8px}.fl-learn-section p{font-size:12px;line-height:1.6;overflow-wrap:anywhere}.fl-learn-group{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.fl-learn-band{border:1px solid #303a50;background:#131a28;padding:12px;border-radius:10px;min-width:0}.fl-learn-band b{font-size:13px}.fl-learn-band p{margin:5px 0;color:#b4bfd2}.fl-learn-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.fl-learn-actions select{width:auto;max-width:100%;min-width:0}.fl-learn-actions button{min-height:42px}.fl-learn-plan{margin-top:12px;display:grid;gap:8px}.fl-learn-plan:empty{display:none}.fl-learn-plan-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;border-bottom:1px solid #2b3549;padding:7px 0}.fl-learn-plan-row b{min-width:70px}.fl-learn-plan-row span{background:#222d43;border:1px solid #3c4760;border-radius:7px;padding:5px 8px;font-size:11px}.fl-learn-workspace :focus-visible{outline:2px solid #a18aff;outline-offset:3px}
+@media(max-width:720px){.fl-learn-grid,.fl-learn-group{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:420px){.fl-learn-grid,.fl-learn-group{grid-template-columns:minmax(0,1fr)}.fl-learn-actions>*{width:100%!important}.fl-learn-workspace{padding:12px}}
 </style>
 </head>
 <body>
@@ -1098,7 +1108,14 @@ textarea{line-height:1.65}
       <div class="cc-head"><div><span class="content-label">AUDIENCE LEARNING</span><h4 id="performanceLearningTitle" style="margin:6px 0">Performance feedback</h4><p class="muted" style="font-size:11px">Compare reported watch metrics. Suggested experiments require review; no automatic changes to production.</p></div><button class="secondary" id="loadPerformanceLearning" type="button">Analyze watch metrics</button></div>
       <p class="muted" id="performanceLearningNotice" role="status" aria-live="polite">Not requested.</p><div id="performanceLearningResults"></div><section class="cc-card" style="margin-top:12px"><h4>Connected channel overview</h4><p class="muted">Shared account-level AI limits; no additional allowance per channel.</p><div id="multiChannelSummary"></div></section>
       <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px"><button class="secondary" id="saveLearningSnapshot" type="button">Collect &amp; save watch report</button><button class="secondary" id="refreshLearningHistory" type="button">Refresh history</button></div>
-      <div id="learningHistory" style="margin-top:12px"></div>
+      <section class="fl-learn-workspace" aria-labelledby="flLearnHeading">
+ <div class="fl-learn-heading"><div><span class="content-label">SELF-LEARNING · EVIDENCE CENTER</span><h4 id="flLearnHeading">Strategy workspace</h4><p>Real channel evidence, controlled experiments and weekly review readiness.</p></div><span class="status">Review only</span></div>
+ <div id="flLearnEvidence" aria-live="polite" class="fl-learn-grid"><div class="fl-learn-tile"><span>Learning evidence</span><strong>Not loaded</strong><small>Refresh history to inspect saved reports.</small></div></div>
+ <div id="flLearnDuration" class="fl-learn-section" aria-live="polite"><h5>Duration intelligence</h5><p class="muted">Analyze watch metrics to compare eligible duration groups.</p></div>
+ <div id="flLearnSlots" class="fl-learn-section" aria-live="polite"><h5>Publishing window intelligence</h5><p class="muted">Compare matched observed videos, not scheduled timestamps.</p></div>
+ <div id="flLearnStrategy" class="fl-learn-section" aria-live="polite"><h5>Adaptive recommendations</h5><p class="muted">No recommendations loaded.</p></div>
+ <div class="fl-learn-section"><h5>Experiment planner</h5><p class="muted">Preview a balanced test without reserving slots or uploading videos.</p><div class="fl-learn-actions"><select id="flLearnFactor" aria-label="Experiment factor"><option value="hook">Opening hook</option><option value="duration">Video duration</option><option value="slot">Publishing slot</option></select><button class="secondary" id="flLearnPreview" type="button">Preview six-day test</button></div><div id="flLearnPlan" class="fl-learn-plan" role="status" aria-live="polite"></div></div>
+ </section><div id="learningHistory" style="margin-top:12px"></div>
 
      </section>
      <details class="youtube-analytics-card" style="margin-top:14px" id="publicResearchPanel">
@@ -2365,7 +2382,38 @@ $("editorialItems")?.addEventListener("click",async event=>{
  catch(error){notice.textContent=error.message;}finally{button.disabled=false;}
 });
 $("editorialRefresh")?.addEventListener("click",refreshEditorialBacklog);
+// Phase 9 learning workspace. All provider strings are escaped and missing metrics stay unavailable.
+function flLearnMetric(v,unit="",digits=1){return typeof v==="number"&&Number.isFinite(v)?v.toFixed(digits)+unit:"Unavailable";}
+function flLearnTile(label,value,note){return '<div class="fl-learn-tile"><span>'+escapeHtml(label)+'</span><strong>'+escapeHtml(value)+'</strong><small>'+escapeHtml(note)+'</small></div>';}
+function renderFlLearnWatch(report){
+ const duration=$("flLearnDuration"),slots=$("flLearnSlots");if(!duration||!slots)return;
+ const d=report?.duration_learning,p=report?.publishing_time_learning;
+ duration.innerHTML='<h5>Duration intelligence</h5>'+(!Array.isArray(d?.groups)?'<p class="muted">Analyze watch metrics for actual video durations.</p>':'<div class="fl-learn-group">'+d.groups.map(g=>'<article class="fl-learn-band"><b>'+escapeHtml(g.label)+'</b><p>'+flLearnMetric(g.video_count," videos",0)+'</p><p>Median viewed: '+flLearnMetric(g.median_view_percentage,"%")+'</p><p>Watch time: '+flLearnMetric(g.median_watch_seconds,"s")+'</p></article>').join("")+'</div><p class="muted">'+escapeHtml(d.available?"Eligible observational comparison. No winner selected.":"Insufficient comparable samples.")+'</p><p class="muted">'+escapeHtml(d.limitations||"")+'</p>');
+ slots.innerHTML='<h5>Publishing window intelligence</h5>'+(!p?'<p class="muted">No slot evidence loaded.</p>':'<div class="fl-learn-grid">'+flLearnTile("Matched pairs",flLearnMetric(p.matched_pairs,"",0),"12:00 vs 20:00 WIB")+flLearnTile("Evening − noon",flLearnMetric(p.median_evening_minus_noon_retention_pp," pp"),"Median retention difference")+flLearnTile("Watch time difference",flLearnMetric(p.median_evening_minus_noon_watch_seconds,"s"),"Median paired observation")+'</div><p class="muted">'+escapeHtml(p.available?p.limitations||"Observational only.":p.reason||"Not enough matched evidence; keep existing schedule.")+'</p>');
+}
+function renderFlLearnHistory(data){
+ const evidence=$("flLearnEvidence"),strategy=$("flLearnStrategy");if(!evidence||!strategy)return;
+ const w=data?.weekly,h=data?.history_comparison,c=data?.learning_cycle,a=data?.adaptive_strategy;
+ const next=c?.next_review_at?new Date(c.next_review_at):null;
+ evidence.innerHTML=flLearnTile("Saved 28-day report",w?.available?flLearnMetric(w.median_average_view_percentage,"%"):"Unavailable",w?.available?w.start_date+" – "+w.end_date:"Collect eligible watch evidence")+flLearnTile("Historical change",h?.available?flLearnMetric(h.median_paired_delta_percentage_points," pp"):"Unavailable",h?.available?String(h.shared_videos)+" shared videos":h?.reason||"Need comparable windows")+flLearnTile("Weekly review",c?.due===true?"Due":c?.due===false?"Not due":"Unknown",next&&Number.isFinite(next.getTime())?next.toLocaleString():"No confirmed next review");
+ const recommendations=Array.isArray(a?.recommendations)?a.recommendations:[];
+ strategy.innerHTML='<h5>Adaptive recommendations</h5>'+(!a?.available?'<p class="muted">'+escapeHtml(a?.reason||"No fresh eligible snapshot.")+'</p>':'<p class="muted">'+escapeHtml(String(a.next_action||"Review").replaceAll("_"," "))+' · Review only</p>'+recommendations.map(r=>'<article class="fl-learn-band"><b>'+escapeHtml(r.factor)+" · "+escapeHtml(r.priority)+'</b><p>'+escapeHtml(r.reason)+'</p></article>').join("")+'<p class="muted">'+escapeHtml(a.limitations||"")+'</p>');
+}
+let flLearnPreviewEpoch=0;
+$("flLearnPreview")?.addEventListener("click",async()=>{
+ const button=$("flLearnPreview"),host=$("flLearnPlan"),factor=$("flLearnFactor").value,channel=$("analyticsConnection")?.value,epoch=++flLearnPreviewEpoch;button.disabled=true;host.textContent="Loading review-only plan…";
+ try{
+  const d=await api("/api/content/learning/experiment-preview?factor="+encodeURIComponent(factor)+analyticsChannelQuery("&"));
+  if(epoch!==flLearnPreviewEpoch||channel!==$("analyticsConnection")?.value||factor!==$("flLearnFactor").value)return;
+  const p=d.plan;if(!p||p.review_only!==true||p.reserved!==false||!Array.isArray(p.assignments))throw Error("Plan unavailable.");
+  host.innerHTML='<div class="fl-learn-band"><b>A · '+escapeHtml(p.variants?.A||"")+' / B · '+escapeHtml(p.variants?.B||"")+'</b><p>'+escapeHtml(p.measurement||"")+'</p></div>'+Array.from({length:6},(_,i)=>'<div class="fl-learn-plan-row"><b>Day '+(i+1)+'</b>'+p.assignments.filter(a=>a.day===i+1).map(a=>'<span>'+escapeHtml(a.slot)+':00 WIB · '+escapeHtml(a.variant)+'</span>').join("")+'</div>').join("")+'<p class="muted">'+escapeHtml(p.limitations||"")+'</p>';
+ }catch(error){if(epoch===flLearnPreviewEpoch)host.textContent=error.message||"Experiment preview unavailable.";}finally{button.disabled=false;}
+});
+$("flLearnFactor")?.addEventListener("change",()=>{flLearnPreviewEpoch++;$("flLearnPlan").textContent="";});
+$("analyticsConnection")?.addEventListener("change",()=>{flLearnPreviewEpoch++;$("flLearnPlan").textContent="";renderFlLearnWatch(null);renderFlLearnHistory(null);});
+
 function renderPerformanceLearning(report){
+ renderFlLearnWatch(report);
  const host=$("performanceLearningResults"),notice=$("performanceLearningNotice");if(!host||!notice)return;
  host.textContent="";
  if(report?.available!==true){notice.textContent=report?.reason||"Watch metrics not requested.";return;}
@@ -2386,11 +2434,12 @@ async function refreshLearningHistory(){
  host.textContent="Loading saved learning reports…";
  try{
   const channel=$("analyticsConnection")?.value;const d=await api("/api/content/learning"+analyticsChannelQuery("?")),weekly=d.weekly;if(channel!==$("analyticsConnection")?.value)return;
+  renderFlLearnHistory(d);
   const snapshots=Array.isArray(d.snapshots)?d.snapshots:[],experiments=Array.isArray(d.experiments)?d.experiments:[];
   host.innerHTML='<section class="cc-card"><h4>Weekly intelligence summary</h4><p class="muted">'+escapeHtml(weekly?.available?weekly.start_date+" – "+weekly.end_date+" · "+weekly.eligible_videos+" eligible videos · "+weekly.median_average_view_percentage+"% median viewed. "+weekly.note:weekly?.reason||"No saved report.")+'</p></section>'+
   '<h4>Saved reports</h4>'+snapshots.slice(0,12).map(r=>'<article class="cc-card" style="margin-top:8px"><b>'+escapeHtml(r.start_date)+' – '+escapeHtml(r.end_date)+'</b><p class="muted">'+Number(r.range_days)+'-day window · '+Number(r.report.eligible_videos)+' eligible videos · '+Number(r.report.median_average_view_percentage).toFixed(1)+'% median viewed</p>'+(r.report.experiments||[]).map((p,i)=>'<button class="secondary mini-btn" type="button" data-learn-action="save" data-id="'+escapeHtml(r.id)+'" data-index="'+i+'">Plan '+escapeHtml(p.name)+'</button>').join("")+'</article>').join("")+
   '<h4>Experiment manager</h4>'+(experiments.map(e=>'<article class="cc-card" style="margin-top:8px"><b>'+escapeHtml(e.proposal.name)+' · '+escapeHtml(e.status)+'</b><p>'+escapeHtml(e.proposal.hypothesis)+'</p><p class="muted">'+escapeHtml(e.proposal.change)+'</p>'+(e.review_note?'<p class="muted">Review: '+escapeHtml(e.review_note)+'</p>':'')+'<label class="field">Review notes<textarea maxlength="1000" rows="2" data-learn-note="'+escapeHtml(e.id)+'" placeholder="Record observed results, uncertainty and next action"></textarea></label><button class="secondary mini-btn" type="button" data-learn-action="review" data-id="'+escapeHtml(e.id)+'">Save review</button> <button class="secondary mini-btn" type="button" data-learn-action="archive" data-id="'+escapeHtml(e.id)+'">Archive</button></article>').join("")||'<p class="muted">No saved experiments.</p>');
- }catch(error){host.textContent=error.message||"Learning history unavailable.";}
+ }catch(error){renderFlLearnHistory(null);host.textContent=error.message||"Learning history unavailable.";}
 }
 $("refreshLearningHistory")?.addEventListener("click",refreshLearningHistory);
 $("saveLearningSnapshot")?.addEventListener("click",async()=>{
