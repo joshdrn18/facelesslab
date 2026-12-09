@@ -78,7 +78,7 @@ export function inspectPublishingSlot(jobs,targetMs){
  for(const job of jobs){
   if(!job||typeof job.platform!=='string'){reasons.push('invalid_job_record');continue;}
   if(job.platform!=='youtube')continue;
-  const part=Number(String(job.title||'').match(/\\bPart\\s+(\\d+)\\b/i)?.[1]||0);
+  const part=Number(String(job.title||'').match(/\bPart\s+(\d+)\b/i)?.[1]||0);
   const scheduled=job.scheduled_at==null?null:seconds(job.scheduled_at);
   if(job.scheduled_at!=null&&scheduled===null){reasons.push('invalid_job_timestamp');continue;}
   const at=scheduled??seconds(job.created_at);
@@ -100,7 +100,7 @@ export async function readBoundedMedia(response,maxBytes,{expectedBytes=null}={}
  if(!response?.ok||!response.body)throw Error('Saved media download failed: HTTP '+(response?.status??'unknown'));
  const raw=response.headers.get('content-length');
  const announced=raw===null?null:Number(raw);
- if(raw!==null&&(!/^\\d+$/.test(raw)||!Number.isSafeInteger(announced)||announced<1||announced>maxBytes||(expectedBytes!==null&&announced!==expectedBytes))){await response.body.cancel().catch(()=>{});throw Error('Saved media content length invalid or exceeds budget');}
+ if(raw!==null&&(!/^\d+$/.test(raw)||!Number.isSafeInteger(announced)||announced<1||announced>maxBytes||(expectedBytes!==null&&announced!==expectedBytes))){await response.body.cancel().catch(()=>{});throw Error('Saved media content length invalid or exceeds budget');}
  const reader=response.body.getReader(),chunks=[];let size=0;
  try{
   for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>maxBytes||(expectedBytes!==null&&size>expectedBytes)){await reader.cancel().catch(()=>{});throw Error('Saved media exceeds download budget');}chunks.push(Buffer.from(value));}

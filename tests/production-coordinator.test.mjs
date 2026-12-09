@@ -90,3 +90,11 @@ test('bounded recovery validates streamed byte counts even without content-lengt
  const stream=new ReadableStream({pull(controller){controller.enqueue(new Uint8Array(4));},cancel(){cancelled=true;}});
  await assert.rejects(readBoundedMedia(new Response(stream),3),/budget/);assert.equal(cancelled,true);
 });
+
+test('series-only cap counts private episode records even without public jobs',()=>{
+ const target=Date.parse('2026-12-10T05:00:00Z'), at=target/1000;
+ const jobs=[21,22].map((part,i)=>({platform:'youtube',privacy:'private',title:'Part '+part+': Saved',scheduled_at:at+3600*(i+1),created_at:at-3600}));
+ const result=inspectPublishingSlot(jobs,target);
+ assert.equal(result.publicCount,0);
+ assert.deepEqual(result.reasons,['daily_cap_reached']);
+});
