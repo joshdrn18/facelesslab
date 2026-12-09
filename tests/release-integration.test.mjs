@@ -88,3 +88,32 @@ test('pipeline API is read only, authenticated, owner-scoped and aggregates gene
  assert.equal(e.db.prepare('SELECT COUNT(*) AS n FROM generations').get().n,5);
  }finally{e.db.close();}
 });
+
+test('recovery preview requires administrator and performs no dispatch or upload',async()=>{
+ const e=environment();try{
+ const add=e.db.prepare("INSERT INTO publish_jobs(id,user_id,backup_id,platform,title,status,provider_post_id,updated_at) VALUES (?,?,?,?,?,?,?,?)");
+ const now=Math.floor(Date.now()/1000);
+ add.run('known','u1','b1','youtube','Known upload','processing','provider-id',now-1900);
+ add.run('unknown','u2','b2','youtube','Unknown upload','uploading',null,now-2000);
+ add.run('fresh','u1','b3','youtube','Fresh upload','processing','recent-provider',now-20);
+ const path='/api/admin/publishing/recovery-preview';
+ assert.equal((await e.request(path,'GET',undefined,'')).status,401);
+ assert.equal((await e.request(path,'GET',undefined,'u2')).status,403);
+ const d=await e.request(path);assert.equal(d.status,200,JSON.stringify(d.data));
+ assert.equal(d.data.profile,'recovery-preview-v2');
+ assert.equal(d.data.items.length,2);
+ assert.equal(d.data.items.find(r=>r.id==='known').action,'status_check_only');
+ assert.equal(d.data.items.find(r=>r.id==='unknown').action,'manual_provider_review');
+ assert.ok(d.data.items.every(r=>!Object.hasOwn(r,'provider_post_id')));
+ assert.equal(e.db.prepare("SELECT status FROM publish_jobs WHERE id='known'").get().status,'processing');
+ }finally{e.db.close();}
+});
+test('channel summary identifies unassigned records without exposing other users',async()=>{
+ const e=environment();try{
+ e.db.exec("INSERT INTO publish_jobs(id,user_id,backup_id,platform,title) VALUES ('a','u1','b','youtube','Own draft'),('b','u2','b','youtube','Other draft')");
+ const d=await e.request('/api/publishing/channel-summary');assert.equal(d.status,200,JSON.stringify(d.data));
+ assert.equal(d.data.profile,'channel-summary-v2');assert.equal(d.data.channels.length,0);
+ assert.equal(d.data.unassigned_jobs.length,1);assert.equal(d.data.unassigned_jobs[0].count,1);
+ assert.deepEqual(d.data.unassigned_schedules,[]);
+ }finally{e.db.close();}
+});
