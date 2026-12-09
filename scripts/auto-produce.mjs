@@ -12,6 +12,8 @@ const mode=process.env.FACELESSLAB_MODE||'private';
 if(!email||!password||!['public','private','render-only','budget-audit'].includes(mode))throw new Error('Missing or invalid configuration');
 const anchor='1e64e2f0-7d59-41b4-999b-1d992da26b0a';
 const pilotOnly=process.env.FACELESSLAB_PILOT_ONLY==='true';
+const requestedEpisode=String(process.env.FACELESSLAB_AUTHORIZED_EPISODE||'');
+const authorizedEpisode=process.env.FACELESSLAB_CONTINUATION_ENABLED==='true'&&/^\d{2,4}$/.test(requestedEpisode)&&Number(requestedEpisode)>=23?Number(requestedEpisode):21;
 const reuseOnly=mode==='render-only'||(mode==='public'&&pilotOnly);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const slot=process.env.FACELESSLAB_PUBLISH_SLOT||'';
@@ -55,7 +57,7 @@ try{
  if(mode==='public'){
   if(!pilotOnly)throw Error('Only the explicitly authorized Part 21 pilot may publish automatically');
   const health=await api('/api/admin/publishing/health');
-  if(health.pilot_deadline_protection!==true||health.paused!==false)throw Error('Publishing protection unavailable or paused; no upload queued');
+  if(health.pilot_deadline_protection!==true||health.paused!==false||Number(health.authorized_episode??21)!==authorizedEpisode)throw Error('Publishing protection unavailable, paused or episode authorization mismatch; no upload queued');
  }
  if(mode==='budget-audit'||mode==='public'){
   const b=await api('/api/admin/cloudflare-billing');
@@ -108,7 +110,7 @@ try{
  if(mode==='public'&&(todaysJobs.length>=2||todaysJobs.some(j=>Math.abs(Number(j.scheduled_at)*1000-publishAt.getTime())<60000))){console.log('Daily two-episode cap or publishing slot already used');}
  else{
  const next=latest+1;
- if(mode==='public'&&pilotOnly&&next!==21)throw Error('Part 21 pilot verification required before later episodes');
+ if(mode==='public'&&pilotOnly&&next!==authorizedEpisode)throw Error('Next episode does not match explicit authorization; no upload queued');
  const existingJobs=jobs.filter(j=>j.platform==='youtube'&&episode(j.title)===next);
  if(existingJobs.some(j=>['queued','uploading','processing','draft','failed'].includes(j.status))){throw new Error('Existing next-episode publishing job requires inspection; no duplicate will be made');}
  if(existingJobs.some(j=>j.status==='published')){throw new Error('Episode already uploaded with different visibility; inspect before publishing');}
@@ -251,7 +253,7 @@ try{
  const previous=jobs.find(j=>j.platform==='youtube'&&episode(j.title)===next-1&&j.status==='published'&&j.privacy==='public');
  const description=String(script.youtube_description||script.hook||'Kenji protects Neo-Tokyo.').trim()+(previous?.provider_url?'\n\nPrevious episode: '+previous.provider_url:'')+'\n\nSubscribe for the next chapter.';
  if(publishAt&&publishAt.getTime()-Date.now()<120000)throw Error('Publishing window expired before queue request; checkpoint retained');
- const job=(await api('/api/publishing/jobs','POST',{backup_id:backup.id,platform:'youtube',connection_id:connectionId,title,description,hashtags:(Array.isArray(script.hashtags)?script.hashtags:[]).join(' '),tags,privacy:mode,scheduled_at:(publishAt||new Date(Date.now()+90000)).toISOString(),...(mode==='public'?{production_key:'facelesslab:kenji:part:21',publish_deadline_at:new Date(publishAt.getTime()+300000).toISOString()}: {})})).job;
+ const job=(await api('/api/publishing/jobs','POST',{backup_id:backup.id,platform:'youtube',connection_id:connectionId,title,description,hashtags:(Array.isArray(script.hashtags)?script.hashtags:[]).join(' '),tags,privacy:mode,scheduled_at:(publishAt||new Date(Date.now()+90000)).toISOString(),...(mode==='public'?{production_key:'facelesslab:kenji:part:'+authorizedEpisode,project_id:id,publish_deadline_at:new Date(publishAt.getTime()+300000).toISOString()}: {})})).job;
  if(!job?.id)throw new Error('Publish job missing');
  console.log('Upload queued: Part '+next+' at '+(publishAt?.toISOString()||'next available time'));
  if(!publishAt)for(let i=0;i<40;i++){await sleep(15000);const current=(await api('/api/publishing/jobs')).jobs?.find(j=>j.id===job.id);if(current?.status==='published'){console.log('Published '+current.provider_url);break;}if(['failed','cancelled'].includes(current?.status))throw new Error('Publishing failed; inspect dashboard');if(i===39)throw new Error('Publishing pending; do not duplicate');}
