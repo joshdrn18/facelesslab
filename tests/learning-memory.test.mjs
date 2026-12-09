@@ -82,3 +82,26 @@ test('learning cycle exposes exact weekly due state without collecting provider 
  assert.equal(learningCycleStatus([row],now+7*86400000).due,true);
  assert.equal(learningCycleStatus([{...row,observed_at:now/1000+1}],now).due,true);
 });
+
+test('weekly growth recomputes actual evidence and reports paired watch guardrail',()=>{
+ const rows=adaptiveRows();
+ const current=adaptiveSnapshot({report_json:JSON.stringify({available:true,eligible_videos:999,median_average_view_percentage:999,videos:rows})});
+ const prior=adaptiveSnapshot({start_date:'2026-10-13',end_date:'2026-11-09',observed_at:previous.observed_at,report_json:JSON.stringify({available:true,videos:rows.map(v=>({...v,average_view_percentage:v.average_view_percentage+10,average_view_duration:v.average_view_duration+4}))})});
+ const x=learningWeeklyReport([current,prior],now).growth_intelligence;
+ assert.equal(x.available,true);assert.equal(x.eligible_videos,6);assert.equal(x.median_view_percentage,90);
+ assert.equal(x.median_watch_seconds,28);assert.equal(x.review_window_days,28);
+ assert.equal(x.trend.available,true);assert.equal(x.trend.median_retention_change_pp,-10);
+ assert.equal(x.trend.watch_guardrail.median_paired_watch_seconds,-4);
+ assert.ok(x.review_focus.includes('review_opening_and_pacing'));assert.ok(x.review_focus.includes('review_watch_time'));
+ assert.equal(x.automatic_changes,false);
+ const missing=learningWeeklyReport([current],now).growth_intelligence;
+ assert.equal(missing.trend.available,false);assert.ok(missing.review_focus.includes('collect_comparable_history'));
+});
+test('weekly growth refuses incomplete, duplicate, legacy or misaligned evidence',()=>{
+ const current=adaptiveSnapshot();
+ const legacy={...current,report_json:JSON.stringify(report)};
+ assert.equal(learningWeeklyReport([legacy],now).growth_intelligence.available,false);
+ assert.equal(learningWeeklyReport([{...current,end_date:'2026-12-06'}],now).growth_intelligence.available,false);
+ assert.equal(learningWeeklyReport([{...current,report_json:JSON.stringify({available:true,videos:Array(6).fill(adaptiveRows()[0])})}],now).growth_intelligence.available,false);
+ assert.equal(learningHistoryComparison([previous,recent],now).watch_guardrail.available,false);
+});
