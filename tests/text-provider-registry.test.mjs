@@ -69,3 +69,26 @@ test("real SQL reservation enforces completion token cap independently",async()=
   await assert.rejects(x.reserveTextRequest(env,1),{code:"TEXT_DAILY_BUDGET_STOP"});
  }finally{env.close();}
 });
+
+test("failover only permits explicitly transient provider HTTP errors",async()=>{
+ const {textFailureDisposition}=await import("../src/index.js");
+ for(const status of [500,502,503,504])assert.equal(textFailureDisposition({code:"TEXT_PROVIDER_FAILED",status}),"transient");
+ for(const status of [401,402,403,429])assert.equal(textFailureDisposition({code:"TEXT_PROVIDER_FAILED",status}),"stop");
+ for(const code of ["TEXT_DAILY_BUDGET_STOP","SCRIPT_QUALITY_REJECTED","TEXT_PROVIDER_NOT_ELIGIBLE"])assert.equal(textFailureDisposition({code,status:503}),"stop");
+ assert.equal(textFailureDisposition({code:"TEXT_PROVIDER_FAILED",status:0}),"review");
+ assert.equal(textFailureDisposition(new Error("database error")),"review");
+ assert.equal(textFailureDisposition({code:"TEXT_PROVIDER_FAILED",status:400}),"review");
+});
+test("atomic script claim rejects duplicates, wrong owners, stages and terminal states",async()=>{
+ const {claimScriptGeneration}=await import("../src/index.js");
+ const db=new DatabaseSync(":memory:");
+ try{
+  db.exec("CREATE TABLE generations(id TEXT PRIMARY KEY,user_id TEXT,stage TEXT,status TEXT,updated_at INTEGER); INSERT INTO generations VALUES ('g1','u1','script','queued',0),('g2','u1','voice','queued',0),('g3','u1','script','completed',0)");
+  const env={DB:{prepare(sql){const stmt=db.prepare(sql);return {bind(...args){return {async run(){return {meta:{changes:Number(stmt.run(...args).changes)}};}};}};}}};
+  assert.equal(await claimScriptGeneration(env,"g1","u2"),false);
+  assert.equal(await claimScriptGeneration(env,"g2","u1"),false);
+  assert.equal(await claimScriptGeneration(env,"g3","u1"),false);
+  assert.deepEqual(await Promise.all([claimScriptGeneration(env,"g1","u1"),claimScriptGeneration(env,"g1","u1")]),[true,false]);
+  assert.equal(db.prepare("SELECT status FROM generations WHERE id='g1'").get().status,"processing");
+ }finally{db.close();}
+});
