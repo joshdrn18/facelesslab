@@ -22,8 +22,26 @@ jobs:
         run: |
           node --check scripts/auto-produce.mjs
           node --test tests/production-coordinator.test.mjs
+      - name: Verify native media tools
+        timeout-minutes: 10
+        run: |
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            # Isolate signed Ubuntu sources from runner-managed mirror lists.
+            # Both apt update and install must use the same explicit sources.
+            sources="$RUNNER_TEMP/facelesslab-ubuntu.list"
+            printf '%s\n' \
+              'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble main universe' \
+              'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble-updates main universe' \
+              'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://security.ubuntu.com/ubuntu noble-security main universe' > "$sources"
+            apt_opts=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=- -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15)
+            sudo apt-get "${apt_opts[@]}" update -q
+            sudo apt-get "${apt_opts[@]}" install -y --no-install-recommends ffmpeg
+          fi
           ffmpeg -version
           ffprobe -version
+          ffmpeg -hide_banner -filters | grep -E '[[:space:]]ass[[:space:]]'
+          ffmpeg -hide_banner -filters | grep -E '[[:space:]]ebur128[[:space:]]'
+          ffmpeg -hide_banner -filters | grep -E '[[:space:]]sidechaincompress[[:space:]]'
       - name: Verify saved media and store one authenticated private checkpoint
         env:
           FACELESSLAB_EMAIL: ${{ secrets.FACELESSLAB_EMAIL }}
