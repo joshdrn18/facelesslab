@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { performanceFeedback, youtubeDurationSeconds, durationLearning, inspectAudienceRetention } from '../src/index.js';
+import { performanceFeedback, youtubeDurationSeconds, durationLearning, inspectAudienceRetention, publishingTimeLearning, previewControlledExperiment } from '../src/index.js';
 const video=(id,percentage,engaged=200)=>({video_id:id,title:'Original '+id,engaged_views:engaged,average_view_percentage:percentage,average_view_duration:30,watch_minutes:100});
 test('insufficient and missing metrics never produce a recommendation',()=>{
  assert.equal(performanceFeedback([video('a',80),video('b',90),video('c',null)]).available,false);
@@ -75,4 +75,43 @@ test('retention rejects missing segments, duplicates, malformed metrics and insu
  assert.equal(inspectAudienceRetention(rows,{...retentionVideo,engaged_views:99}).available,false);
  assert.equal(inspectAudienceRetention(rows,{...retentionVideo,duration_seconds:null}).available,false);
  assert.equal(inspectAudienceRetention([{...rows[0],elapsedVideoTimeRatio:0},...rows.slice(1)],retentionVideo).available,false);
+});
+
+const slotVideo=(id,published_at,percentage,duration_seconds=40)=>({...video(id,percentage),published_at,duration_seconds});
+const slotRows=()=>[
+ slotVideo('n1','2026-11-01T05:00:00Z',80),slotVideo('e1','2026-11-01T13:00:00Z',90),
+ slotVideo('n2','2026-11-02T05:00:00Z',81),slotVideo('e2','2026-11-02T13:00:00Z',89),
+ slotVideo('n3','2026-11-03T05:00:00Z',82),slotVideo('e3','2026-11-03T13:00:00Z',88)
+];
+test('publishing slot comparison uses actual WIB timestamps and distinct comparable pairs',()=>{
+ const r=publishingTimeLearning(slotRows(),'2026-11-10','2026-12-07');
+ assert.equal(r.available,true);
+ assert.equal(r.matched_pairs,3);
+ assert.equal(r.median_evening_minus_noon_retention_pp,8);
+ assert.equal(r.review_only,true);
+ assert.match(r.limitations,/not a randomized timing experiment/);
+ assert.equal(new Set(r.pairs.map(p=>p.noon_video_id)).size,3);
+ assert.equal(new Set(r.pairs.map(p=>p.evening_video_id)).size,3);
+});
+test('slot learning rejects insufficient or mismatched observations',()=>{
+ const rows=slotRows();
+ assert.equal(publishingTimeLearning(rows,'2026-11-11','2026-12-07').available,false);
+ assert.equal(publishingTimeLearning(rows.slice(1),'2026-11-10','2026-12-07').available,false);
+ assert.equal(publishingTimeLearning([...rows,rows[0]],'2026-11-10','2026-12-07').available,false);
+ assert.equal(publishingTimeLearning(rows.map(r=>({...r,published_at:'2026-12-01T05:00:00Z'})),'2026-11-10','2026-12-07').available,false);
+ assert.equal(publishingTimeLearning(rows.map((r,i)=>({...r,duration_seconds:i%2?55:25})),'2026-11-10','2026-12-07').available,false);
+});
+test('experiment preview balances variants and slots and cannot reserve or publish',()=>{
+ for(const factor of ['hook','duration','slot']){
+  const p=previewControlledExperiment(factor);
+  assert.equal(p.review_only,true);
+  assert.equal(p.reserved,false);
+  assert.equal(p.randomized,false);
+  assert.equal(p.automatic_winner,false);
+  assert.equal(p.assignments.filter(a=>a.variant==='A').length,p.assignments.filter(a=>a.variant==='B').length);
+  assert.equal(new Set(p.assignments.map(a=>a.day+':'+a.slot)).size,p.assignments.length);
+  assert.ok(p.assignments.filter(a=>a.variant==='A').length>=3);
+  if(factor!=='slot')for(const slot of ['12','20'])assert.equal(p.assignments.filter(a=>a.variant==='A'&&a.slot===slot).length,3);
+ }
+ assert.equal(previewControlledExperiment('everything'),null);
 });
