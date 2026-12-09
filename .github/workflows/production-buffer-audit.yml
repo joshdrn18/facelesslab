@@ -2,7 +2,7 @@ name: FacelessLab Production Buffer Audit
 on:
   workflow_dispatch:
   push:
-    branches: ['phase10-production-buffer-audit', 'phase10-integrated-readiness']
+    branches: ['phase10-production-buffer-audit', 'phase10-integrated-readiness', 'phase13-e2e-readonly-audit']
     paths: ['scripts/audit-production-buffer.mjs','.github/workflows/production-buffer-audit.yml']
 permissions:
   contents: read
