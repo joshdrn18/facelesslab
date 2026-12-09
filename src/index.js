@@ -1107,6 +1107,32 @@ function durationLearning(videos){
  return {profile:"duration-learning-v2",available:comparable.length>=2,eligible_videos:eligible.length,groups,review_only:true,proposal:comparable.length>=2?{hypothesis:"Test two duration bands on original episodes while keeping hook format, topic and slot comparable.",minimum_videos_per_variant:3,minimum_engaged_views_per_video:100,primary_metric:"average_view_percentage",guardrail_metric:"average_view_duration",decision:"Manual review; do not select a winner from these observational groups."}:null,limitations:"Actual YouTube duration only; 15–60 second video cohort is not verified Shorts-only. Retention and watch seconds have different interpretations. Topic, format, audience mix, age and top-video selection may confound comparisons."};
 }
 
+// YouTube reports 100 normalized time segments. Never interpolate missing evidence.
+function inspectAudienceRetention(rows,video){
+ const blocked=reason=>({profile:"audience-retention-v2",available:false,reason,review_only:true});
+ const duration=video?.duration_seconds;
+ if(typeof duration!=="number"||!Number.isFinite(duration)||duration<15||duration>60||typeof video.engaged_views!=="number"||!Number.isFinite(video.engaged_views)||video.engaged_views<100)return blocked("Need actual duration of 15–60 seconds and at least 100 reported engaged views.");
+ if(!Array.isArray(rows)||rows.length!==100)return blocked("Complete 100-segment retention report unavailable.");
+ const points=new Map();
+ for(const r of rows){
+  const x=r?.elapsedVideoTimeRatio,y=r?.audienceWatchRatio;
+  const segment=Math.round(x*100);
+  if(typeof x!=="number"||!Number.isFinite(x)||segment<1||segment>100||Math.abs(x-segment/100)>0.00001||points.has(segment)||typeof y!=="number"||!Number.isFinite(y)||y<0)return blocked("Invalid or duplicate retention segments.");
+  points.set(segment,y);
+ }
+ const curve=Array.from({length:100},(_,i)=>({elapsed_ratio:(i+1)/100,elapsed_seconds:Number(((i+1)*duration/100).toFixed(3)),watch_ratio:points.get(i+1)}));
+ const hookIndex=Math.ceil(3/duration*100)-1;
+ const first=curve[0],hook=curve[hookIndex];
+ const drops=[];
+ // Non-overlapping five-percent intervals: decreases in aggregate watch ratio, not individual exits.
+ for(let i=4;i<99;i+=5){
+  const a=curve[i],b=curve[i+5],delta=Number(((b.watch_ratio-a.watch_ratio)*100).toFixed(2));
+  if(delta<=-10)drops.push({from_seconds:a.elapsed_seconds,to_seconds:b.elapsed_seconds,watch_ratio_change_pp:delta});
+ }
+ drops.sort((a,b)=>a.watch_ratio_change_pp-b.watch_ratio_change_pp);
+ return {profile:"audience-retention-v2",available:true,video_id:video.video_id,duration_seconds:duration,engaged_views:video.engaged_views,review_only:true,curve,opening:{first_reported_seconds:first.elapsed_seconds,first_watch_ratio:first.watch_ratio,near_three_seconds:hook.elapsed_seconds,watch_ratio:hook.watch_ratio,change_pp:Number(((hook.watch_ratio-first.watch_ratio)*100).toFixed(2)),hypothesis:"Review the opening for clarity and pacing; no automatic hook winner."},largest_decreases:drops.slice(0,5),limitations:"Audience watch ratio may exceed 1 due to repeat plays. Decreases are aggregate segment differences, not individual viewer exits or swipe-away rates. The first reported segment is not time zero; the nearest segment at or after three seconds is not an exact three-second retention measure. Engaged views are a screening criterion, not the retention ratio denominator."};
+}
+
 function performanceFeedback(videos){
  const observed=n=>typeof n==="number"&&Number.isFinite(n)&&n>=0?n:null;
  const counts=new Map();
@@ -2619,6 +2645,8 @@ async function handle(request, env) {
     }
     if((path==="/api/publishing/youtube/analytics"&&method==="GET")||(path==="/api/publishing/youtube/learning-snapshot"&&method==="POST")){
       const saveSnapshot=method==="POST";
+      const retentionVideo=url.searchParams.get("retention_video");
+      if(retentionVideo!==null&&(!/^[A-Za-z0-9_-]{11}$/.test(retentionVideo)||saveSnapshot))return json({ok:false,error:"Retention preview requires one valid video ID on a read-only analytics request."},400);
       const selected=await selectSocialConnection(env,user.id,"youtube",url.searchParams.get("connection_id"));
       const connection=selected.connection;
       if(!connection)return json({ok:false,error:selected.error},409);
@@ -2651,7 +2679,7 @@ async function handle(request, env) {
         const topVideos=top.map(v=>({video_id:String(v.video||""),title:titles[String(v.video||"")]||"YouTube video",duration_seconds:durations[String(v.video||"")]??null,views:observed(v.views),likes:observed(v.likes),comments:observed(v.comments),shares:observed(v.shares),subscribers_gained:observed(v.subscribersGained)}));
         // Optional watch-metric report. Failure must not hide existing analytics.
         let watchMetricsAvailable=false;
-        if((saveSnapshot||url.searchParams.get("learning")==="true")&&topIds.length){
+        if((saveSnapshot||retentionVideo!==null||url.searchParams.get("learning")==="true")&&topIds.length){
           try{
             const eligibleIds=topIds.filter(id=>/^[A-Za-z0-9_-]{11}$/.test(id)).slice(0,10);
             if(eligibleIds.length){
@@ -2670,8 +2698,14 @@ async function handle(request, env) {
         }
 
         const learning=watchMetricsAvailable?performanceFeedback(topVideos):{available:false,reason:"Watch metrics not requested or unavailable.",experiments:[]};
+        let retention=null;
+        if(retentionVideo!==null){
+          const matches=topVideos.filter(v=>v.video_id===retentionVideo);
+          if(matches.length!==1||!watchMetricsAvailable||!Number.isFinite(matches[0].duration_seconds)||matches[0].duration_seconds<15||matches[0].duration_seconds>60||!Number.isFinite(matches[0].engaged_views)||matches[0].engaged_views<100)retention={profile:"audience-retention-v2",available:false,reason:"Selected video is not an eligible, unique member of the channel report.",review_only:true};
+          else try{const rows=await queryReport({metrics:"audienceWatchRatio",dimensions:"elapsedVideoTimeRatio",filters:"video=="+retentionVideo,sort:"elapsedVideoTimeRatio",maxResults:"100"});retention=inspectAudienceRetention(rows,matches[0]);}catch{retention={profile:"audience-retention-v2",available:false,reason:"Provider retention report unavailable.",review_only:true};}
+        }
         const snapshot=saveSnapshot?await saveLearningSnapshot(env,{userId:user.id,connectionId:connection.id,days,startDate,endDate,report:learning}):null;
-        return json({ok:true,source:"youtube_analytics_api",range,start_date:startDate,end_date:endDate,totals:{views,likes,comments,shares,subscribers_gained:n("subscribersGained"),engagement_rate:views?Number(((likes+comments+shares)/views*100).toFixed(2)):0},daily:dailyRows,top_videos:topVideos,content_intelligence:buildContentIntelligence(topVideos,dailyRows,endDate),performance_learning:learning,learning_snapshot:snapshot,checked_at:new Date().toISOString()});
+        return json({ok:true,source:"youtube_analytics_api",range,start_date:startDate,end_date:endDate,totals:{views,likes,comments,shares,subscribers_gained:n("subscribersGained"),engagement_rate:views?Number(((likes+comments+shares)/views*100).toFixed(2)):0},daily:dailyRows,top_videos:topVideos,content_intelligence:buildContentIntelligence(topVideos,dailyRows,endDate),performance_learning:learning,audience_retention:retention,learning_snapshot:snapshot,checked_at:new Date().toISOString()});
       }catch(error){return json({ok:false,error:String(error?.message||error).slice(0,500),range,start_date:startDate,end_date:endDate},502);}
     }
     const connectMatch=path.match(new RegExp("^/api/publishing/connect/(youtube|tiktok)$"));
@@ -3617,7 +3651,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, textBudgetPreflight, textFailureDisposition, claimScriptGeneration, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, editorialConcepts, calendarInput, titleAndSeriesPlan, previewEditorialCalendar, editorialStrategy, calendarReadiness, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, authorizedSeriesEpisode, verifySeriesContinuation, pilotDeadlineExpired, expireProtectedQueuedJobs, dailyProductionReport, commandCenterSnapshot, performanceFeedback, youtubeDurationSeconds, durationLearning, learningWeeklyReport, learningHistoryComparison, saveLearningSnapshot, selectSocialConnection };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, textBudgetPreflight, textFailureDisposition, claimScriptGeneration, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, editorialConcepts, calendarInput, titleAndSeriesPlan, previewEditorialCalendar, editorialStrategy, calendarReadiness, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, authorizedSeriesEpisode, verifySeriesContinuation, pilotDeadlineExpired, expireProtectedQueuedJobs, dailyProductionReport, commandCenterSnapshot, performanceFeedback, youtubeDurationSeconds, durationLearning, inspectAudienceRetention, learningWeeklyReport, learningHistoryComparison, saveLearningSnapshot, selectSocialConnection };
 
 export default {
   async queue(batch, env) {
