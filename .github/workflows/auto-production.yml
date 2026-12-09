@@ -9,6 +9,9 @@ on:
     # Avoid the top-of-hour scheduling burst; keep the 90-minute authorization window.
     - cron: '43 3 * * *'
     - cron: '43 11 * * *'
+    # Disabled by default. Recovery triggers retain the same 90-minute guard.
+    - cron: '17 4 * * *'
+    - cron: '17 12 * * *'
 permissions:
   contents: read
 concurrency:
@@ -16,7 +19,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   produce:
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event_name == 'push' && (github.event.head_commit.message == 'Audit FacelessLab budget 2026-11-27' || github.event.head_commit.message == 'Prepare FacelessLab Part 22 draft'))
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && ((github.event.schedule != '17 4 * * *' && github.event.schedule != '17 12 * * *') || vars.FACELESSLAB_SCHEDULER_RECOVERY == 'true')) || (github.event_name == 'push' && (github.event.head_commit.message == 'Audit FacelessLab budget 2026-11-27' || github.event.head_commit.message == 'Prepare FacelessLab Part 22 draft'))
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
@@ -32,25 +35,20 @@ jobs:
           EVENT: ${{ github.event_name }}
           SCHEDULE: ${{ github.event.schedule }}
           PAUSED: ${{ vars.FACELESSLAB_PAUSE }}
+          RECOVERY_ENABLED: ${{ vars.FACELESSLAB_SCHEDULER_RECOVERY }}
         run: |
           node --input-type=module <<'NODE'
           import { appendFileSync } from 'node:fs';
+          import { scheduledWindow } from './scripts/publishing-window.mjs';
           let proceed = true, slot = '';
-          if (process.env.EVENT === 'schedule' && process.env.PAUSED !== 'true') {
-            const slots = {'43 3 * * *': '12', '43 11 * * *': '20'};
-            slot = slots[process.env.SCHEDULE];
-            if (!slot) throw Error('Unrecognized authorized publishing schedule');
-            const target = new Date();
-            target.setUTCHours(Number(slot) - 7, 0, 0, 0);
-            const remainingMs = target.getTime() - Date.now();
-            // Reserve time for setup and rendering, in addition to final upload safety.
-            proceed = remainingMs >= 20 * 60000 && remainingMs <= 90 * 60000;
-            const status = proceed ? 'Eligible' : 'Skipped: insufficient production runway or outside authorized window';
-            const summary = status + ' | target=' + target.toISOString() + ' | remaining minutes=' + Math.floor(remainingMs / 60000);
-            console.log('::notice::' + summary);
-            appendFileSync(process.env.GITHUB_STEP_SUMMARY, '### Publishing window\n' + summary + '\n');
+          if (process.env.EVENT === 'schedule') {
+            const w = scheduledWindow({schedule:process.env.SCHEDULE,paused:process.env.PAUSED==='true',recoveryEnabled:process.env.RECOVERY_ENABLED==='true'});
+            proceed=w.eligible;slot=w.slot;
+            const summary = w.reason+' | target='+w.target+' | remaining minutes='+Math.floor(w.remainingMs/60000);
+            console.log('::notice::'+summary);
+            appendFileSync(process.env.GITHUB_STEP_SUMMARY,'### Publishing window\n'+summary+'\n');
           }
-          appendFileSync(process.env.GITHUB_OUTPUT, 'proceed=' + proceed + '\nslot=' + slot + '\n');
+          appendFileSync(process.env.GITHUB_OUTPUT,'proceed='+proceed+'\nslot='+slot+'\n');
           NODE
       - name: Validate configuration
         if: steps.window.outputs.proceed == 'true'
