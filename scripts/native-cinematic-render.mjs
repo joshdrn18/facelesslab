@@ -16,7 +16,7 @@ import {planTransitions,transitionGraph} from './scene-transitions.mjs';
 import {planComposition,compositionFilter} from './scene-composition.mjs';
 import {planSoundDesign,synthesizeSoundWav} from './sound-design.mjs';
 
-export const RENDER_PROFILE = 'native-cinematic-v20';
+export const RENDER_PROFILE = 'native-cinematic-v21';
 // Resolve a bounded camera vocabulary from the storyboard, never raw filter text.
 export function sceneDirection(scene,index){
  const hint=String(scene?.camera_direction||'').toLowerCase().trim();
@@ -88,24 +88,39 @@ export function allocateSceneFrames(weights, seconds, fps=30) {
   });
 }
 
+// Quintic easing reaches peak speed at 1.875 times average speed.
+export function cameraTravel({fps,frames,mode='cinematic',direction='push',baseZoom=1.04,maxZoom=1.18,motionScale=1,panScale=.16,contain=false}){
+ if(![24,30].includes(fps)||!Number.isSafeInteger(frames)||frames<1||frames>181*fps||!['off','gentle','cinematic','dynamic'].includes(mode)||!['push','pull','track-left','track-right','hold'].includes(direction))throw Error('Invalid camera travel');
+ if(![baseZoom,maxZoom,motionScale,panScale].every(Number.isFinite)||baseZoom<1||maxZoom<baseZoom||maxZoom>1.18||motionScale<.4||motionScale>1||panScale<.05||panScale>.16)throw Error('Invalid travel bounds');
+ const seconds=(frames-1)/fps;
+ const hold=mode==='off'||direction==='hold'||seconds<.5;
+ const strength={off:0,gentle:.035,cinematic:.065,dynamic:.10}[mode];
+ const speed={off:0,gentle:.020,cinematic:.034,dynamic:.044}[mode];
+ const amount=hold?0:Math.min(maxZoom-baseZoom,strength*motionScale,seconds*.018*motionScale,seconds*speed/1.875);
+ const trackZoom=Math.min(maxZoom,1.08+amount*.35);
+ const nominal=contain?.08:panScale;
+ const modeScale={off:0,gentle:.60,cinematic:1,dynamic:1}[mode];
+ // Crop travel expressed as a fraction of the final frame, after magnification.
+ const travelFraction=Math.max(0,trackZoom-1);
+ const pan=hold||travelFraction===0?0:Math.min(nominal*modeScale*Math.min(1,seconds/1.75),seconds*speed/(1.875*travelFraction));
+ return {hold,seconds,amount,trackZoom,pan,vertical:pan*.4375,peakTrackSpeed:seconds>0?1.875*travelFraction*pan/seconds:0,peakZoomSpeed:seconds>0?1.875*amount/seconds:0};
+}
 export function cameraFilter(width,height,fps,frames,index,mode='cinematic',direction=null,composition=null){
   if(![480,720,1080].includes(width)||!Number.isInteger(height)||height%2||height<width||![24,30].includes(fps)||!Number.isSafeInteger(frames)||frames<1||!Number.isSafeInteger(index)||index<0)throw Error('Invalid camera settings');
   const contain=composition?.fit==='contain';
-  const motionSafe=contain&&mode!=='off'&&direction!=='hold';
+  const motionSafe=contain&&mode!=='off'&&direction!=='hold'&&(frames-1)/fps>=.5;
   const base=composition?compositionFilter(width,height,composition,{motionSafe}):'scale='+width+':'+height+':force_original_aspect_ratio=increase:flags=lanczos,crop='+width+':'+height+',setsar=1';
-  if(mode==='off'||direction==='hold')return base+',fps='+fps;
+  if(mode==='off'||direction==='hold'||(frames-1)/fps<.5)return base+',fps='+fps;
   if(composition&&(!Number.isFinite(composition.maxZoom)||composition.maxZoom<1.035||composition.maxZoom>1.12||!Number.isFinite(composition.motionScale)||composition.motionScale<.4||composition.motionScale>1||!Number.isFinite(composition.panScale)||composition.panScale<.05||composition.panScale>.16))throw Error('Invalid composition motion');
-  const strength={gentle:.035,cinematic:.065,dynamic:.10}[mode];
-  if(!strength)throw Error('Unsupported motion mode');
+  if(!['gentle','cinematic','dynamic'].includes(mode))throw Error('Unsupported motion mode');
   const p='min(1,max(0,on/'+Math.max(1,frames-1)+'))';
   // Quintic easing with zero acceleration and velocity at both endpoints.
   const ease='('+p+'*'+p+'*'+p+'*(10-15*'+p+'+6*'+p+'*'+p+'))';
   const shot=({push:0,'track-left':1,pull:2,'track-right':3})[direction]??index%4;
   const baseZoom=composition?1.02:1.04;
   const maxZoom=contain?Math.min(1.045,composition.maxZoom):composition?.maxZoom??1.18;
-  const amount=Math.min(maxZoom-baseZoom,Math.min(strength,Math.max(.008,frames/fps*.018))*(composition?.motionScale??1));
-  const z=shot===0?'('+baseZoom+'+'+amount+'*'+ease+')':shot===2?'('+(baseZoom+amount)+'-'+amount+'*'+ease+')':String(Math.min(maxZoom,1.08+amount*.35));
-  const pan=contain?.08:composition?.panScale??.16,vertical=pan*.4375;
+  const {amount,trackZoom,pan,vertical}=cameraTravel({fps,frames,mode,direction:['push','track-left','pull','track-right'][shot],baseZoom,maxZoom,motionScale:composition?.motionScale??1,panScale:composition?.panScale??.16,contain});
+  const z=shot===0?'('+baseZoom+'+'+amount+'*'+ease+')':shot===2?'('+(baseZoom+amount)+'-'+amount+'*'+ease+')':String(trackZoom);
   const ax=contain?.5:composition?.anchorX??.5,ay=contain?.5:composition?.anchorY??.5;
   const x='(W-W/'+z+')*('+ax+(shot===1?'-'+pan+'*'+ease:shot===3?'+'+pan+'*'+ease:'')+')';
   const y='(H-H/'+z+')*('+ay+(shot===1?'+'+vertical+'*'+ease:shot===3?'-'+vertical+'*'+ease:'')+')';
