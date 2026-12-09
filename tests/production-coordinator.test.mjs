@@ -255,3 +255,24 @@ test('draft-only route has one guarded continuation call, fresh budget, and bypa
  assert.ok(source.includes("path!==allowedDraftPath||draftPosted"));
  assert.ok(!/generate-|publishing\/jobs','POST|video-backups','POST/.test(isolated));
 });
+
+import {inspectBufferScriptGate} from '../scripts/production-coordinator.mjs';
+test('Part 25 script gate requires explicit free plan, eligible primary, disabled fallback and full bounded retry headroom',()=>{
+ const now=Date.parse('2026-12-10T05:00:00Z'),primary={name:'primary',model:'openai/gpt-oss-20b',configuration:'eligible',health:'healthy',cooldown_until:null},fallback={name:'fallback',configuration:'disabled'};
+ const fixture={ok:true,providers:[primary,fallback],budget:{utc_date:'2026-12-10',requests:0,request_cap:30,reserved_completion_tokens:0,completion_token_cap:90000}};
+ assert.equal(inspectBufferScriptGate(fixture,true,now).accepted,true);
+ assert.equal(inspectBufferScriptGate(fixture,false,now).accepted,false);
+ for(const patch of [{providers:[primary]},{providers:[primary,{...fallback,configuration:'eligible'}]},{providers:[{...primary,health:'cooldown'},fallback]},{budget:{...fixture.budget,requests:29}},{budget:{...fixture.budget,reserved_completion_tokens:80501}},{budget:{...fixture.budget,utc_date:'2026-12-09'}}])assert.equal(inspectBufferScriptGate({...fixture,...patch},true,now).accepted,false);
+});
+test('script-only runner verifies both budgets before the single allowed script request',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const source=await readFile(new URL('../scripts/auto-produce.mjs',import.meta.url),'utf8');
+ const start=source.indexOf(' if(bufferScriptOnly){\n  const inspect=async'),end=source.indexOf(' if(!returnAudit){',start);
+ assert.ok(start>=0&&end>start);
+ const block=source.slice(start,end);
+ assert.ok(block.indexOf('await runResourcePreflight()')<block.indexOf('const gate=inspectBufferScriptGate('));
+ assert.ok(block.indexOf('if(!gate.accepted)throw Error(')<block.indexOf("allowedDraftPath=root+'/generate-script'"));
+ assert.ok(block.includes("if(existing.status!=='empty'"));
+ assert.ok(block.includes('returnAudit=true;'));
+ assert.ok(!block.includes("'/api/publishing/jobs','POST'"));
+});

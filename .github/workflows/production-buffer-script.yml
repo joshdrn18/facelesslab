@@ -1,0 +1,31 @@
+name: FacelessLab Part 25 Script Only
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: facelesslab-auto-production
+  cancel-in-progress: false
+jobs:
+  script:
+    if: vars.FACELESSLAB_GROQ_FREE_PLAN_CONFIRMED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify script-only guard
+        run: |
+          node --check scripts/auto-produce.mjs
+          node --test tests/production-coordinator.test.mjs
+      - name: Generate only the verified Part 25 script
+        env:
+          FACELESSLAB_EMAIL: ${{ secrets.FACELESSLAB_EMAIL }}
+          FACELESSLAB_PASSWORD: ${{ secrets.FACELESSLAB_PASSWORD }}
+          FACELESSLAB_MODE: buffer-script-only
+          FACELESSLAB_PILOT_ONLY: 'true'
+          FACELESSLAB_BUFFER_SCRIPT_EPISODE: '25'
+          FACELESSLAB_GROQ_FREE_PLAN_CONFIRMED: ${{ vars.FACELESSLAB_GROQ_FREE_PLAN_CONFIRMED }}
+        run: node scripts/auto-produce.mjs
