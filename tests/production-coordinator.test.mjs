@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {inspectSavedAssets,validateProductionQuality,selectSavedSeriesEpisode,seriesEpisode,validatePublicPublishingHealth,inspectPublishingSlot,readBoundedMedia,planProductionBuffer} from '../scripts/production-coordinator.mjs';
+import {inspectSavedAssets,validateProductionQuality,selectSavedSeriesEpisode,seriesEpisode,validatePublicPublishingHealth,inspectPublishingSlot,readBoundedMedia,planProductionBuffer,resolveRunnerAuthorization,inspectIntegratedReadiness} from '../scripts/production-coordinator.mjs';
 const id=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
 function fixture(){
  return [{status:'completed',generation_id:id(1),script:{scenes:[{scene:2},{scene:1}]}},{status:'completed',generation_id:id(2),voice:{generation_id:id(2),bytes:1024}},{visuals:[{scene_number:1,generation_id:id(3),bytes:2048},{scene_number:2,generation_id:id(4),bytes:2048}]},{generation_id:id(5),subtitles:{cues:[{start:0,end:2,text:'Original caption'}]}}];
@@ -134,4 +134,17 @@ test('Wrangler deployment preserves operator-managed runtime controls',async()=>
  const config=await readFile(new URL('../wrangler.toml',import.meta.url),'utf8');
  const top=config.split('\n[')[0];
  assert.ok(top.split('\n').some(line=>line.trim()==='keep_vars = true'));
+});
+
+test('integrated readiness distinguishes synchronized authorization from actual publication permission',()=>{
+ const plan={complete:true,lastConfirmed:23},episodes=[{episode:24,asset_status:'saved_assets_ready'}],health={authorized_episode:24,paused:false,pilot_deadline_protection:true,unknown_uploads:0};
+ const env={FACELESSLAB_CONTINUATION_ENABLED:'true',FACELESSLAB_AUTHORIZED_EPISODE:'24'};
+ const result=inspectIntegratedReadiness({plan,episodes,health,env});
+ assert.equal(result.configuration_aligned,true);assert.equal(result.publication_authorized,false);assert.equal(result.budget_verified,false);
+ assert.equal(resolveRunnerAuthorization({FACELESSLAB_AUTHORIZED_EPISODE:'24'}),21);
+ assert.equal(resolveRunnerAuthorization({...env,FACELESSLAB_AUTHORIZED_EPISODE:'bad'}),21);
+ assert.ok(inspectIntegratedReadiness({plan,episodes,health,env:{}}).blockers.includes('runner_episode_not_next'));
+ assert.ok(inspectIntegratedReadiness({plan,episodes,health:{...health,authorized_episode:21},env}).blockers.includes('worker_episode_not_next'));
+ assert.ok(inspectIntegratedReadiness({plan,episodes,health,env:{...env,FACELESSLAB_PAUSE:'true'}}).blockers.includes('runner_paused'));
+ assert.equal(inspectIntegratedReadiness({plan,episodes:[],health,env}).configuration_aligned,false);
 });

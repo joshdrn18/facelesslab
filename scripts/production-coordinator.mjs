@@ -136,3 +136,22 @@ export function planProductionBuffer(projects,jobs,connections,anchor,limit=3){
  }
  return {complete:true,reason,lastConfirmed,candidates,publication_authorized:false};
 }
+
+// Resolve the runner's effective authorization exactly as the scheduled job does.
+export function resolveRunnerAuthorization(env){
+ const raw=String(env?.FACELESSLAB_AUTHORIZED_EPISODE||'');
+ return env?.FACELESSLAB_CONTINUATION_ENABLED==='true'&&/^\d{2,4}$/.test(raw)&&Number(raw)>=23?Number(raw):21;
+}
+export function inspectIntegratedReadiness({plan,episodes,health,env}={}){
+ const runnerEpisode=resolveRunnerAuthorization(env);
+ const next=plan?.complete===true&&Number.isInteger(plan.lastConfirmed)?plan.lastConfirmed+1:null;
+ const reasons=[];
+ if(next===null)reasons.push('incomplete_inventory');
+ if(!Array.isArray(episodes)||episodes[0]?.episode!==next||episodes[0]?.asset_status!=='saved_assets_ready')reasons.push('next_saved_assets_not_ready');
+ if(next!==runnerEpisode)reasons.push('runner_episode_not_next');
+ if(next!==health?.authorized_episode)reasons.push('worker_episode_not_next');
+ if(env?.FACELESSLAB_PAUSE==='true')reasons.push('runner_paused');
+ const gate=validatePublicPublishingHealth(health,runnerEpisode);
+ reasons.push(...gate.reasons);
+ return {next_episode:next,runner_episode:runnerEpisode,worker_episode:Number.isInteger(health?.authorized_episode)?health.authorized_episode:null,configuration_aligned:reasons.length===0,blockers:[...new Set(reasons)],publication_authorized:false,render_verified:false,budget_verified:false};
+}

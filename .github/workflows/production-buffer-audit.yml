@@ -2,7 +2,7 @@ name: FacelessLab Production Buffer Audit
 on:
   workflow_dispatch:
   push:
-    branches: ['phase10-production-buffer-audit']
+    branches: ['phase10-production-buffer-audit', 'phase10-integrated-readiness']
     paths: ['scripts/audit-production-buffer.mjs','.github/workflows/production-buffer-audit.yml']
 permissions:
   contents: read
@@ -26,4 +26,7 @@ jobs:
         env:
           FACELESSLAB_EMAIL: ${{ secrets.FACELESSLAB_EMAIL }}
           FACELESSLAB_PASSWORD: ${{ secrets.FACELESSLAB_PASSWORD }}
+          FACELESSLAB_CONTINUATION_ENABLED: ${{ vars.FACELESSLAB_CONTINUATION_ENABLED }}
+          FACELESSLAB_AUTHORIZED_EPISODE: ${{ vars.FACELESSLAB_AUTHORIZED_EPISODE }}
+          FACELESSLAB_PAUSE: ${{ vars.FACELESSLAB_PAUSE }}
         run: node scripts/audit-production-buffer.mjs
