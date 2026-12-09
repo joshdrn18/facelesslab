@@ -60,3 +60,29 @@ test('pipeline inspector validates reported rows and does not infer asset readin
  assert.equal(rows.length,4);assert.equal(rows[2].counts.completed,9);assert.equal(rows[2].counts.failed,1);
  assert.equal(Object.keys(rows[0].counts).length,0);
 });
+
+test('resource dashboard rejects unavailable, malformed and truncated metrics without declaring safe headroom',()=>{
+ const start=script.indexOf('function flResourceMetrics('),end=script.indexOf('let flResourceEpoch=',start);
+ assert.ok(start>=0&&end>start);
+ const ctx=vm.createContext({});vm.runInContext(script.slice(start,end),ctx);
+ const z={payloadSize:0,metadataSize:0},m=(key,n)=>({success:true,rows:[{sum:{[key]:n}}]});
+ const data={ok:true,r2_storage:{success:true,result:{standard:{published:{payloadSize:2600000000,metadataSize:1000},uploaded:z},infrequentAccess:{published:z,uploaded:z}}},r2_month_operations:m('requests',100),workers_daily:m('requests',200),d1_daily:{success:true,rows:[{sum:{rowsRead:100,rowsWritten:50}}]},queues_daily:m('billableOperations',0)};
+ assert.equal(ctx.flResourceMetrics(data).within,true);
+ assert.equal(ctx.flResourceMetrics(data).metrics[0][1],2600001000);
+ assert.equal(ctx.flResourceMetrics({...data,r2_storage:{success:false}}).complete,false);
+ assert.equal(ctx.flResourceMetrics({...data,workers_daily:m('requests',70000)}).within,false);
+ assert.equal(ctx.flResourceMetrics({...data,workers_daily:m('requests',-1)}).complete,false);
+ assert.equal(ctx.flResourceMetrics({...data,workers_daily:{success:true,rows:Array(100).fill({sum:{requests:1}})}}).complete,false);
+ assert.equal(ctx.flResourceMetrics({...data,r2_storage:{...data.r2_storage,result:{...data.r2_storage.result,infrequentAccess:{published:{payloadSize:1,metadataSize:0},uploaded:z}}}}).within,false);
+ assert.equal(ctx.flResourceMetrics({...data,r2_storage:{...data.r2_storage,source:'cloudflare_account_connector'}}).storage_source,'Short-lived connector snapshot');
+});
+test('retention explorer requires full finite curve and preserves repeat plays',()=>{
+ const start=script.indexOf('function flRetentionPoints('),end=script.indexOf('let flRetentionEpoch=',start);
+ const ctx=vm.createContext({});vm.runInContext(script.slice(start,end),ctx);
+ const curve=Array.from({length:100},(_,i)=>({elapsed_ratio:(i+1)/100,watch_ratio:i<10?1.25:.7}));
+ assert.equal(ctx.flRetentionPoints(curve)[0],1.25);
+ assert.equal(ctx.flRetentionPoints(curve.slice(1)),null);
+ assert.equal(ctx.flRetentionPoints([{...curve[0],watch_ratio:null},...curve.slice(1)]),null);
+ assert.equal(ctx.flRetentionPoints([{...curve[0],elapsed_ratio:0},...curve.slice(1)]),null);
+ for(const id of ['flResourceTitle','flResourceRefresh','flResourceNotice','flResourceGrid','flRetentionTitle','flRetentionVideo','flRetentionLoad','flRetentionNotice','flRetentionChart'])assert.equal([...html.matchAll(new RegExp('id="'+id+'"','g'))].length,1);
+});
