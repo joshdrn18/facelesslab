@@ -1,5 +1,5 @@
 import { publishingWindow } from './publishing-window.mjs';
-import { inspectSavedAssets, validateProductionQuality, seriesEpisode, selectSavedSeriesEpisode, validatePublicPublishingHealth, inspectPublishingSlot, readBoundedMedia } from './production-coordinator.mjs';
+import { inspectSavedAssets, validateProductionQuality, seriesEpisode, selectSavedSeriesEpisode, validatePublicPublishingHealth, inspectPublishingSlot, readBoundedMedia, resolveRunnerAuthorization } from './production-coordinator.mjs';
 import { renderSavedEpisode, RENDER_PROFILE } from './render-saved-episode.mjs';
 import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -13,8 +13,7 @@ const mode=process.env.FACELESSLAB_MODE||'private';
 if(!email||!password||!['public','private','render-only','budget-audit'].includes(mode))throw new Error('Missing or invalid configuration');
 const anchor='1e64e2f0-7d59-41b4-999b-1d992da26b0a';
 const pilotOnly=process.env.FACELESSLAB_PILOT_ONLY==='true';
-const requestedEpisode=String(process.env.FACELESSLAB_AUTHORIZED_EPISODE||'');
-const authorizedEpisode=process.env.FACELESSLAB_CONTINUATION_ENABLED==='true'&&/^\d{2,4}$/.test(requestedEpisode)&&Number(requestedEpisode)>=23?Number(requestedEpisode):21;
+const authorizedEpisode=resolveRunnerAuthorization(process.env);
 const reuseOnly=mode==='render-only'||(mode==='public'&&pilotOnly);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const slot=process.env.FACELESSLAB_PUBLISH_SLOT||'';

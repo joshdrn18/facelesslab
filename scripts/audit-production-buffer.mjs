@@ -1,4 +1,4 @@
-import { inspectSavedAssets, planProductionBuffer } from './production-coordinator.mjs';
+import { inspectSavedAssets, planProductionBuffer, inspectIntegratedReadiness } from './production-coordinator.mjs';
 const base='https://facelesslab-api.joshdrn18.workers.dev';
 const anchor='1e64e2f0-7d59-41b4-999b-1d992da26b0a';
 let token;
@@ -25,5 +25,7 @@ try{
  for(const e of episodes){if(e.asset_status!=='saved_assets_ready')break;contiguousReady++;}
  const report={profile:'production-buffer-v3',inventory_complete:plan.complete,stop_reason:plan.reason,last_confirmed:plan.lastConfirmed,episodes,contiguous_saved_assets_ready:contiguousReady,authorized_episode:Number.isInteger(health.authorized_episode)?health.authorized_episode:null,paused:health.paused!==false,render_verified:false,publication_authorized:false,noInference:true,noBackupWrite:true,noPublishing:true};
  console.log('Production buffer: '+JSON.stringify(report));
+ const readiness=inspectIntegratedReadiness({plan,episodes,health,env:process.env});
+ console.log('Integrated readiness: '+JSON.stringify(readiness));
  if(!plan.complete||episodes.some(e=>e.asset_status==='audit_unavailable'))throw Error('Production buffer evidence incomplete');
 }finally{if(token)await api('/api/auth/logout','POST',{}).catch(()=>{});}
