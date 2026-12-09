@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
-import { topicKey,topicSimilarity,inspectTopic,draftHooks,editorialConcepts,calendarInput,titleAndSeriesPlan,previewEditorialCalendar } from '../src/index.js';
+import { topicKey,topicSimilarity,inspectTopic,draftHooks,editorialConcepts,calendarInput,titleAndSeriesPlan,previewEditorialCalendar,calendarReadiness } from '../src/index.js';
 test('normalizes punctuation and detects recent exact duplicates',()=>{
  assert.equal(topicKey('  Awakening: Part 21! '),'awakening part 21');
  assert.equal(inspectTopic('Awakening: Part 21!', [{topic:'awakening part 21'}]).exact_duplicate,true);
@@ -89,4 +89,13 @@ test('editorial calendar preserves occupied WIB slots and does not schedule unre
  assert.deepEqual(x.series_review_required,[{id:'s',topic:'Awakening Part 22'}]);
  assert.equal(JSON.stringify(rows),snapshot);
  assert.throws(()=>previewEditorialCalendar([],now,99));
+});
+
+test('calendar readiness reports remaining gaps and excludes planned topic duplicates',()=>{
+ const rows=[{id:'p',topic:'Ancient concrete',status:'planned',planned_date:'2026-12-08',planned_slot:20},{id:'d',topic:'Ancient concrete!',status:'draft'},{id:'s',topic:'Awakening Part 22',status:'draft'}];
+ const x=previewEditorialCalendar(rows,new Date('2026-12-08T06:00:00Z'),3);
+ const r=calendarReadiness(x);
+ assert.deepEqual([r.total_slots,r.planned,r.proposed,r.empty,r.series_review_required],[5,1,0,4,1]);
+ assert.equal(r.review_only,true);
+ assert.deepEqual(r.actions.map(a=>a.kind),['fill_editorial_gaps','review_series_lineage']);
 });
