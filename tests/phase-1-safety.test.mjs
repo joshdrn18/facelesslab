@@ -111,3 +111,10 @@ test("rejects inconsistent R2 voice checkpoint without automatic inference", asy
   assert.ok(!c.writes.some(w=>w.sql.includes("status='completed'")));
   assert.deepEqual(c.counts(),{inferenceCalls:0,acks:1});
 });
+
+test("processing voice redelivery without stored checkpoint never repeats inference", async () => {
+ const c=voiceCheckpointEnv(null);
+ await processVoiceQueueMessage(c.message,c.env);
+ assert.deepEqual(c.counts(),{inferenceCalls:0,acks:1});
+ assert.ok(!c.writes.some(w=>w.sql.includes("status='completed'")));
+});

@@ -6,7 +6,7 @@ const source=readFileSync(new URL("../src/index.js",import.meta.url),"utf8");
 const start=source.indexOf("const TEXT_PROVIDER_ALLOWED_ORIGIN");
 const end=source.indexOf("async function callAiProvider",start);
 assert.ok(start>=0&&end>start);
-const make=call=>new Function("callAiProvider",source.slice(start,end)+"\nreturn {getTextProviderRegistry,providerSnapshot,runTextProvider,reserveTextRequest,writeProviderHealth};")(call);
+const make=call=>new Function("callAiProvider",source.slice(start,end)+"\nreturn {getTextProviderRegistry,providerSnapshot,runTextProvider,reserveTextRequest,writeProviderHealth,textBudgetPreflight};")(call);
 const base={AI_API_KEY:"dummy",AI_BASE_URL:"https://api.groq.com/openai/v1",AI_MODEL:"openai/gpt-oss-20b"};
 const fallback={AI_FALLBACK_API_KEY:"dummy",AI_FALLBACK_BASE_URL:base.AI_BASE_URL,AI_FALLBACK_MODEL:base.AI_MODEL};
 function dbEnv(){
@@ -91,4 +91,19 @@ test("atomic script claim rejects duplicates, wrong owners, stages and terminal 
   assert.deepEqual(await Promise.all([claimScriptGeneration(env,"g1","u1"),claimScriptGeneration(env,"g1","u1")]),[true,false]);
   assert.equal(db.prepare("SELECT status FROM generations WHERE id='g1'").get().status,"processing");
  }finally{db.close();}
+});
+
+test("budget preflight prevents a model call when the daily token allowance is insufficient",async()=>{
+ const env=dbEnv();let calls=0;try{
+  const x=make(async()=>{calls++;return {ok:true};});
+  const initial=await x.textBudgetPreflight(env);
+  assert.equal(initial.allowed,true);assert.equal(initial.remaining_tokens,90000);
+  for(let i=0;i<14;i++)await x.reserveTextRequest(env,6000);
+  await x.reserveTextRequest(env,3000);
+  const before=await x.textBudgetPreflight(env);
+  assert.equal(before.remaining_tokens,3000);assert.equal(before.allowed,false);
+  await assert.rejects(x.runTextProvider(env,x.getTextProviderRegistry(env)[0],"test"),{code:"TEXT_DAILY_BUDGET_STOP"});
+  assert.equal(calls,0);
+  assert.deepEqual(await x.textBudgetPreflight(env),before);
+ }finally{env.close();}
 });

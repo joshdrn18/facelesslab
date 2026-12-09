@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {inspectSavedAssets} from '../scripts/production-coordinator.mjs';
+import {inspectSavedAssets,validateProductionQuality} from '../scripts/production-coordinator.mjs';
 const id=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
 function fixture(){
  return [{status:'completed',generation_id:id(1),script:{scenes:[{scene:2},{scene:1}]}},{status:'completed',generation_id:id(2),voice:{generation_id:id(2),bytes:1024}},{visuals:[{scene_number:1,generation_id:id(3),bytes:2048},{scene_number:2,generation_id:id(4),bytes:2048}]},{generation_id:id(5),subtitles:{cues:[{start:0,end:2,text:'Original caption'}]}}];
@@ -32,4 +32,13 @@ test('rejects stale voice identifiers, invalid asset byte counts and invalid sub
  const args=fixture();args[1].voice.generation_id=id(9);args[2].visuals[0].bytes=0;args[3].subtitles.cues[0].end=0;
  const r=inspectSavedAssets(...args);
  assert.equal(r.ready,false);assert.equal(r.voiceReady,false);assert.equal(r.subtitleReady,false);assert.deepEqual(r.missingScenes,[1]);
+});
+
+test('production quality gate requires complete technical evidence before backup or upload',()=>{
+ const good={passed:true,errors:[],quality_score:{complete:true,gate_passed:true},metrics:{temporal:{scan_passes:1}}};
+ assert.equal(validateProductionQuality(good).accepted,true);
+ for(const report of [null,{passed:true}, {...good,errors:['EXCESSIVE_MOTION_REVERSALS']},{...good,quality_score:{complete:false,gate_passed:true}},{...good,metrics:{temporal:{scan_passes:0}}}]){
+  const r=validateProductionQuality(report);
+  assert.equal(r.accepted,false);assert.equal(r.next_action,'reject_before_backup_or_upload');
+ }
 });
