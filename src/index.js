@@ -1107,6 +1107,19 @@ async function selectSocialConnection(env,userId,platform,requestedId){
  return choices.length===1?{connection:choices[0]}:{connection:null,error:choices.length?"Select an explicit channel before continuing.":"Connect an active channel first."};
 }
 
+// Fail closed for unknown outcomes, quota, auth and quality failures.
+function textFailureDisposition(error){
+ const status=Number(error?.status)||0;
+ const code=String(error?.code||"");
+ if(["TEXT_DAILY_BUDGET_STOP","SCRIPT_QUALITY_REJECTED","TEXT_PROVIDER_NOT_ELIGIBLE"].includes(code)||[401,402,403,429].includes(status))return "stop";
+ if([500,502,503,504].includes(status)&&["TEXT_PROVIDER_FAILED","TEXT_PROVIDER_COOLDOWN"].includes(code))return "transient";
+ return "review";
+}
+async function claimScriptGeneration(env,generationId,userId){
+ const result=await env.DB.prepare("UPDATE generations SET status='processing',updated_at=unixepoch() WHERE id=? AND user_id=? AND stage='script' AND status='queued'").bind(generationId,userId).run();
+ return Number(result.meta?.changes||0)===1;
+}
+
 async function generateScriptWithProviders(env, project, continuation = null) {
   const targetSeconds = Number(project.duration_seconds) || 45;
   const targetWords = Math.round(targetSeconds * 2.25);
@@ -1169,7 +1182,7 @@ async function generateScriptWithProviders(env, project, continuation = null) {
     catch(error){
       lastError=error;
       // Do not use fallback to circumvent billing, authentication or rate limits.
-      if(["TEXT_DAILY_BUDGET_STOP","SCRIPT_QUALITY_REJECTED"].includes(error?.code)||[401,402,403,429].includes(error?.status))throw error;
+      if(textFailureDisposition(error)!=="transient")throw error;
     }
   }
   throw lastError||providerFailure("TEXT_PROVIDER_FAILED",0,"Text providers unavailable.");
@@ -1211,7 +1224,7 @@ async function translateSubtitleCues(env, cues) {
         break;
       } catch (error) {
         lastError = error;
-        if(["TEXT_DAILY_BUDGET_STOP","SCRIPT_QUALITY_REJECTED"].includes(error?.code)||[401,402,403,429].includes(error?.status))throw error;
+        if(textFailureDisposition(error)!=="transient")throw error;
       }
     }
     if (!result) {
@@ -1246,7 +1259,7 @@ async function processScriptQueueMessage(message, env) {
  const row=await env.DB.prepare("SELECT g.id,g.status,p.id AS project_id,p.title,p.topic,p.language,p.duration_seconds,p.style,p.parent_project_id,p.episode_number,p.continuity_json FROM generations g JOIN projects p ON p.id=g.project_id WHERE g.id=? AND g.project_id=? AND g.user_id=? AND p.user_id=? AND g.stage='script'").bind(generationId,projectId,userId,userId).first();
  if(!row||["completed","failed"].includes(row.status)){message.ack();return;}
  try{
-  await env.DB.prepare("UPDATE generations SET status='processing',updated_at=unixepoch() WHERE id=? AND user_id=? AND status IN ('queued','processing')").bind(generationId,userId).run();
+  if(!await claimScriptGeneration(env,generationId,userId)){message.ack();return;}
   await env.DB.prepare("UPDATE projects SET status='processing',updated_at=unixepoch() WHERE id=? AND user_id=?").bind(projectId,userId).run();
   const project={...row,user_id:userId};
   const continuation=project.parent_project_id&&project.continuity_json?JSON.parse(project.continuity_json):null;
@@ -1270,11 +1283,14 @@ async function processScriptQueueMessage(message, env) {
  }catch(error){
   const detail=String(error?.message||error).slice(0,500),attempts=Number(message.attempts||1);
   console.error(JSON.stringify({event:"background_script_attempt_failed",generation_id:generationId,attempts,error:detail}));
-  if(attempts>=3||error?.code==="TEXT_PROVIDER_NOT_ELIGIBLE"||error?.code==="TEXT_PROVIDER_COOLDOWN"||error?.code==="TEXT_DAILY_BUDGET_STOP"||error?.code==="SCRIPT_QUALITY_REJECTED"||[401,402,403,429].includes(error?.status)){
+  if(attempts>=3||error?.code==="TEXT_PROVIDER_COOLDOWN"||textFailureDisposition(error)!=="transient"){
    await env.DB.prepare("UPDATE generations SET status='failed',error_message=?,updated_at=unixepoch() WHERE id=? AND user_id=?").bind(detail,generationId,userId).run();
    await env.DB.prepare("UPDATE projects SET status='failed',updated_at=unixepoch() WHERE id=? AND user_id=?").bind(projectId,userId).run();
    message.ack();
-  }else message.retry({delaySeconds:Math.min(60,attempts*15)});
+  }else{
+   const released=await env.DB.prepare("UPDATE generations SET status='queued',updated_at=unixepoch() WHERE id=? AND user_id=? AND stage='script' AND status='processing'").bind(generationId,userId).run();
+   if(Number(released.meta?.changes||0)===1)message.retry({delaySeconds:Math.min(60,attempts*15)});else message.ack();
+  }
  }
 }
 
@@ -3462,7 +3478,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, editorialConcepts, calendarInput, titleAndSeriesPlan, previewEditorialCalendar, editorialStrategy, calendarReadiness, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot, selectSocialConnection };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, textFailureDisposition, claimScriptGeneration, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, editorialConcepts, calendarInput, titleAndSeriesPlan, previewEditorialCalendar, editorialStrategy, calendarReadiness, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot, selectSocialConnection };
 
 export default {
   async queue(batch, env) {
