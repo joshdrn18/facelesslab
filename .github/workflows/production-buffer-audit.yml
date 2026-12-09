@@ -1,0 +1,29 @@
+name: FacelessLab Production Buffer Audit
+on:
+  workflow_dispatch:
+  push:
+    branches: ['phase10-production-buffer-audit']
+    paths: ['scripts/audit-production-buffer.mjs','.github/workflows/production-buffer-audit.yml']
+permissions:
+  contents: read
+concurrency:
+  group: facelesslab-buffer-audit
+  cancel-in-progress: false
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate read-only planner
+        run: |
+          node --check scripts/audit-production-buffer.mjs
+          node --test tests/production-coordinator.test.mjs
+      - name: Audit saved assets (no inference or publication)
+        env:
+          FACELESSLAB_EMAIL: ${{ secrets.FACELESSLAB_EMAIL }}
+          FACELESSLAB_PASSWORD: ${{ secrets.FACELESSLAB_PASSWORD }}
+        run: node scripts/audit-production-buffer.mjs

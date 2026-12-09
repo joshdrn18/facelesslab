@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {inspectSavedAssets,validateProductionQuality,selectSavedSeriesEpisode,seriesEpisode,validatePublicPublishingHealth,inspectPublishingSlot,readBoundedMedia} from '../scripts/production-coordinator.mjs';
+import {inspectSavedAssets,validateProductionQuality,selectSavedSeriesEpisode,seriesEpisode,validatePublicPublishingHealth,inspectPublishingSlot,readBoundedMedia,planProductionBuffer} from '../scripts/production-coordinator.mjs';
 const id=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
 function fixture(){
  return [{status:'completed',generation_id:id(1),script:{scenes:[{scene:2},{scene:1}]}},{status:'completed',generation_id:id(2),voice:{generation_id:id(2),bytes:1024}},{visuals:[{scene_number:1,generation_id:id(3),bytes:2048},{scene_number:2,generation_id:id(4),bytes:2048}]},{generation_id:id(5),subtitles:{cues:[{start:0,end:2,text:'Original caption'}]}}];
@@ -97,4 +97,21 @@ test('series-only cap counts private episode records even without public jobs',(
  const result=inspectPublishingSlot(jobs,target);
  assert.equal(result.publicCount,0);
  assert.deepEqual(result.reasons,['daily_cap_reached']);
+});
+
+test('production buffer is bounded, contiguous and never grants publication permission',()=>{
+ const projects=Array.from({length:6},(_,i)=>({id:id(20+i),episode_number:20+i,parent_project_id:i?id(19+i):null}));
+ const connections=[{id:'c',platform:'youtube',status:'active'}];
+ const jobs=[{title:'Part 21: Previous',platform:'youtube',connection_id:'c',status:'published',privacy:'public',provider_post_id:'vid'}];
+ const good=planProductionBuffer(projects,jobs,connections,id(20));
+ assert.equal(good.lastConfirmed,21);
+ assert.deepEqual(good.candidates.map(x=>x.episode),[22,23,24]);
+ assert.equal(good.publication_authorized,false);
+ const blocked=planProductionBuffer(projects,[...jobs,{...jobs[0],title:'Part 23: Pending',status:'uploading'}],connections,id(20));
+ assert.deepEqual(blocked.candidates.map(x=>x.episode),[22]);assert.equal(blocked.reason,'existing_job_requires_review');
+ const broken=planProductionBuffer(projects.filter(p=>p.episode_number!==23),jobs,connections,id(20));
+ assert.deepEqual(broken.candidates.map(x=>x.episode),[22]);assert.equal(broken.reason,'missing_project');
+ assert.equal(planProductionBuffer(projects,jobs,[...connections,...connections],id(20)).complete,false);
+ assert.equal(planProductionBuffer(projects,Array(100).fill(jobs[0]),connections,id(20)).complete,false);
+ assert.equal(planProductionBuffer(projects,jobs,connections,id(20),4).complete,false);
 });

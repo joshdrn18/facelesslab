@@ -108,3 +108,31 @@ export async function readBoundedMedia(response,maxBytes,{expectedBytes=null}={}
  if(!size||(announced!==null&&announced!==size)||(expectedBytes!==null&&expectedBytes!==size))throw Error('Saved media size mismatch');
  return Buffer.concat(chunks,size);
 }
+
+// Inventory preview only: never authorize a new publication or generate assets.
+export function planProductionBuffer(projects,jobs,connections,anchor,limit=3){
+ const fail=reason=>({complete:false,reason,lastConfirmed:null,candidates:[],publication_authorized:false});
+ if(!Array.isArray(projects)||!Array.isArray(jobs)||!Array.isArray(connections)||projects.length>=100||jobs.length>=100||!Number.isInteger(limit)||limit<1||limit>3)return fail('incomplete_inventory');
+ if(projects.some(p=>!p||!validId(p.id))||jobs.some(j=>!j||typeof j.platform!=='string')||connections.some(c=>!c||typeof c.platform!=='string'))return fail('invalid_inventory');
+ const active=connections.filter(c=>c.platform==='youtube'&&c.status==='active');
+ if(active.length!==1||!active[0].id)return fail('ambiguous_channel');
+ let parent=projects.find(p=>p.id===anchor&&Number(p.episode_number)===20);
+ if(!parent)return fail('missing_anchor');
+ let lastConfirmed=20;
+ const candidates=[];
+ let reason='buffer_limit';
+ for(let n=21;n<=120;n++){
+  const rows=projects.filter(p=>Number(p.episode_number)===n);
+  const records=jobs.filter(j=>j.platform==='youtube'&&Number(String(j.title||'').match(/\bPart\s+(\d+)\b/i)?.[1])===n);
+  if(rows.length!==1||rows[0].parent_project_id!==parent.id){reason=rows.length===0?'missing_project':'ambiguous_lineage';break;}
+  parent=rows[0];
+  if(records.length){
+   if(!candidates.length&&records.length===1&&records[0].connection_id===active[0].id&&records[0].status==='published'&&records[0].privacy==='public'&&records[0].provider_post_id){lastConfirmed=n;continue;}
+   reason='existing_job_requires_review';break;
+  }
+  candidates.push({episode:n,projectId:parent.id});
+  if(candidates.length===limit)break;
+  if(n===120)reason='series_limit';
+ }
+ return {complete:true,reason,lastConfirmed,candidates,publication_authorized:false};
+}
