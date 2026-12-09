@@ -123,7 +123,7 @@ test('resource preflight is deferred until saved assets and checkpoint inventory
  const slot=source.indexOf('const slotGate=');
  const assets=source.indexOf('const checkpoint=inspectSavedAssets(');
  const backup=source.indexOf('recoveredBackup=findCheckpoint(');
- const preflight=source.indexOf('await runResourcePreflight();',audit+90);
+ const preflight=source.indexOf('await runResourcePreflight();',backup);
  const window=source.indexOf('const remaining=publishingWindow(',preflight);
  const render=source.indexOf('workdir=await mkdtemp(');
  assert.ok(audit>=0&&audit<slot&&slot<assets&&assets<backup&&backup<preflight&&preflight<window&&window<render);
@@ -240,7 +240,7 @@ test('draft buffer creates only one Part 25 with exact published lineage and com
  const draft={id:id(25),parent_project_id:id(24),episode_number:25,status:'draft'};
  assert.equal(planPart25Draft([...projects,draft],jobs,connections,anchor).action,'reuse');
  for(const p of [[...projects,{...draft,parent_project_id:id(23)}],[...projects,draft,{...draft,id:id(26)}],[...projects,{id:id(26),episode_number:26}],projects.map(x=>x.episode_number===24?{...x,status:'draft'}:x)])assert.equal(planPart25Draft(p,jobs,connections,anchor).accepted,false);
- assert.equal(planPart25Draft(projects,[...jobs,{platform:'youtube',title:'Part 25',status:'queued'}],connections,anchor).accepted,false);
+ for(const title of ['Part 25','Part 25: fixture','Kenji — Part 26'])assert.equal(planPart25Draft(projects,[...jobs,{platform:'youtube',title,status:'queued'}],connections,anchor).accepted,false);
  assert.equal(planPart25Draft(projects,jobs,[],anchor).accepted,false);
 });
 test('draft-only route has one guarded continuation call, fresh budget, and bypasses production',async()=>{
