@@ -33,3 +33,16 @@ test('real metrics render and provider strings are escaped',()=>{
  assert.match($('flLearnDuration').innerHTML,/Unavailable/);
  assert.match($('flLearnSlots').innerHTML,/Not enough matched evidence/);
 });
+
+test('AI Office overview keeps one set of IDs and uses honest inventory counts',()=>{
+ for(const id of ['flOffice','flOfficeTitle','flOfficeScope','flOfficeRefresh','flOfficeMetrics','flOfficeDepartments','flOfficeRecent','flOfficeAdmin'])assert.equal([...html.matchAll(new RegExp('id="'+id+'"','g'))].length,1);
+ const start=script.indexOf('function flOfficeInventory('),end=script.indexOf('async function refreshProjects()',start);
+ assert.ok(start>=0&&end>start);
+ const ctx=vm.createContext({$,escapeHtml,currentUser:{role:'member'}});
+ vm.runInContext(script.slice(start,end),ctx);
+ const id='11111111-1111-4111-8111-111111111111';
+ assert.equal(ctx.flOfficeInventory(null),null);
+ const r=ctx.flOfficeInventory([{id,status:'completed'},{id,status:'failed'},{id,status:'unrecognized'},{id:'bad',status:'completed'}]);
+ assert.equal(r.total,3);assert.equal(r.counts.completed,1);assert.equal(r.counts.failed,1);assert.equal(r.counts.unknown,1);assert.equal(r.invalid,1);
+ assert.equal(ctx.flOfficeInventory(Array(100).fill({id,status:'draft'})).truncated,true);
+});
