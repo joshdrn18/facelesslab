@@ -2167,6 +2167,13 @@ async function handle(request, env) {
       if(path==="/api/admin/command-center"&&method==="GET"){
         return json({ok:true,...await commandCenterSnapshot(env)});
       }
+      if(path==="/api/admin/publishing/recovery-preview"&&method==="GET"){
+        const now=Math.floor(Date.now()/1000);
+        const result=await env.DB.prepare("SELECT id,platform,status,title,updated_at,CASE WHEN provider_post_id IS NOT NULL AND provider_post_id<>'' THEN 1 ELSE 0 END AS provider_known FROM publish_jobs WHERE status IN ('uploading','processing') AND updated_at<=? ORDER BY updated_at ASC LIMIT 51").bind(now-1800).all();
+        if(!Array.isArray(result.results))return json({ok:false,error:"Recovery records unavailable."},503);
+        const items=result.results.slice(0,50).map(r=>({...r,action:r.provider_known===1&&["youtube","tiktok"].includes(r.platform)?"status_check_only":"manual_provider_review"}));
+        return json({ok:true,profile:"recovery-preview-v2",items,truncated:result.results.length>50,max_dispatch:5,checked_at:new Date(now*1000).toISOString(),note:"Read-only snapshot of stale upload and processing records. Known provider IDs can receive status-only checks; unknown outcomes must not be resubmitted. No upload or inference."});
+      }
       if(path==="/api/admin/publishing/recover-status"&&method==="POST"){
         const queued=await recoverKnownPublishStatuses(env,Math.floor(Date.now()/1000));
         return json({ok:true,queued,status_only:true});
@@ -2530,7 +2537,10 @@ async function handle(request, env) {
       const jobs=await env.DB.prepare("SELECT connection_id,status,COUNT(*) AS count FROM publish_jobs WHERE user_id=? GROUP BY connection_id,status").bind(user.id).all();
       const schedules=await env.DB.prepare("SELECT connection_id,status,COUNT(*) AS count FROM production_schedules WHERE user_id=? GROUP BY connection_id,status").bind(user.id).all();
       const summaries=(connections.results||[]).map(c=>({...c,jobs:(jobs.results||[]).filter(j=>j.connection_id===c.id),schedules:(schedules.results||[]).filter(j=>j.connection_id===c.id)}));
-      return json({ok:true,channels:summaries,unassigned_jobs:(jobs.results||[]).filter(j=>!j.connection_id),budget_scope:"shared account-level guards; no additional channel allowance"});
+      if(!Array.isArray(connections.results)||!Array.isArray(jobs.results)||!Array.isArray(schedules.results))return json({ok:false,error:"Channel records unavailable."},503);
+      const ids=new Set(summaries.map(c=>c.id));
+      const unassigned=rows=>rows.filter(r=>!r.connection_id||!ids.has(r.connection_id)).map(r=>({status:r.status,count:r.count}));
+      return json({ok:true,profile:"channel-summary-v2",channels:summaries,unassigned_jobs:unassigned(jobs.results),unassigned_schedules:unassigned(schedules.results),budget_scope:"shared account-level guards; no additional channel allowance",checked_at:new Date().toISOString()});
     }
     if(path==="/api/production/schedules"&&method==="GET"){
       const rows=await env.DB.prepare(
