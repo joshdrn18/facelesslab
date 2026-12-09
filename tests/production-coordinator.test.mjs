@@ -247,7 +247,7 @@ test('draft-only route has one guarded continuation call, fresh budget, and bypa
  const {readFile}=await import('node:fs/promises');
  const source=await readFile(new URL('../scripts/auto-produce.mjs',import.meta.url),'utf8');
  const start=source.indexOf(' if(bufferDraftOnly){\n  const inspect=async');
- const end=source.indexOf(' if(!returnAudit){',start);
+ const end=source.indexOf(' if(bufferScriptOnly){\n  const inspect=async',start);
  assert.ok(start>=0&&end>start);
  const isolated=source.slice(start,end);
  assert.ok(isolated.indexOf('await runResourcePreflight()')<isolated.indexOf("api(allowedDraftPath,'POST',{})"));
