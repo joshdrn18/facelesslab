@@ -46,7 +46,44 @@ export async function inspectSceneContinuity(script,scene,meta){
  if((meta.location_id||null)!==(scene.location_id||null))errors.push("LOCATION_METADATA_MISMATCH");
  if(meta.image_profile!=="portrait-9x16-v1"||!Number.isInteger(meta.width)||!Number.isInteger(meta.height)||meta.width<480||meta.height<854||Math.abs(meta.width/meta.height-9/16)>.005)errors.push("INVALID_PORTRAIT_METADATA");
  if(!/^[a-f0-9]{64}$/.test(meta.content_sha256||""))errors.push("ASSET_HASH_MISSING");
+ const character_evidence=inspectCharacterEvidence(script,scene,meta,cast);
+ errors.push(...character_evidence.errors);warnings.push(...character_evidence.warnings);
  if(meta.continuity_mode==="text-fallback")warnings.push("REFERENCE_CONDITIONING_FALLBACK");
  if(cast.length>1&&!meta.group_reference_verified)warnings.push("GROUP_REFERENCE_UNVERIFIED");
- return {passed:!errors.length,errors,warnings,fingerprint,visual_identity_verified:false};
+ return {passed:!errors.length,errors,warnings,fingerprint,character_evidence,visual_identity_verified:false};
+}
+
+// Additional evidence without changing historical fingerprints or treating metadata as visual proof.
+export function inspectCharacterEvidence(script,scene,meta,cast=resolveSceneCast(script,scene)){
+ const warnings=[],errors=[];
+ const expected=sceneContinuityManifest(script,scene,cast).characters;
+ const castIds=expected.map(c=>c.id);
+ const explicit=Array.isArray(scene?.character_ids)?scene.character_ids:null;
+ if(explicit&&explicit.some(id=>!Array.isArray(script?.characters)||!script.characters.some(c=>c?.id===id)))warnings.push('UNKNOWN_EXPLICIT_CAST_ID');
+ const equipment=meta?.character_equipment;
+ let equipmentVerified=false;
+ if(equipment&&typeof equipment==='object'&&!Array.isArray(equipment)){
+  const actualIds=Object.keys(equipment).sort();
+  if(canonical(actualIds)!==canonical([...castIds].sort()))errors.push('EQUIPMENT_CAST_MISMATCH');
+  else{
+   equipmentVerified=expected.every(c=>{
+    const state=equipment[c.id];
+    return state&&['outfit','equipment','condition'].every(k=>text(state[k],k==='condition'?90:180)===c.equipment[k]);
+   });
+   if(!equipmentVerified)errors.push('EQUIPMENT_SNAPSHOT_MISMATCH');
+  }
+ }else if(castIds.length)warnings.push('EQUIPMENT_SNAPSHOT_UNAVAILABLE');
+ const references=meta?.individual_reference_ids;
+ let referenceIds=[];
+ if(Array.isArray(references)){
+  referenceIds=ids(references);
+  if(references.length!==referenceIds.length||referenceIds.some(id=>!castIds.includes(id))||(meta.individual_reference_count!==undefined&&meta.individual_reference_count!==referenceIds.length))errors.push('INDIVIDUAL_REFERENCE_METADATA_MISMATCH');
+ }else if(castIds.length)warnings.push('INDIVIDUAL_REFERENCE_METADATA_UNAVAILABLE');
+ const referenceCoverage=castIds.length?referenceIds.length/castIds.length:null;
+ return {errors,warnings,cast_count:castIds.length,equipment_snapshot_verified:equipmentVerified,individual_reference_coverage:referenceCoverage,group_reference_reported:meta?.group_reference_verified===true,visual_identity_verified:false};
+}
+export function summarizeCharacterEvidence(scenes){
+ const rows=Array.isArray(scenes)?scenes:[];
+ const named=rows.filter(r=>r.character_evidence?.cast_count>0);
+ return {profile:'character-evidence-v3',scenes:rows.length,named_cast_scenes:named.length,equipment_verified_scenes:named.filter(r=>r.character_evidence.equipment_snapshot_verified).length,fully_individual_conditioned_scenes:named.filter(r=>r.character_evidence.individual_reference_coverage===1).length,group_reference_reported_scenes:named.filter(r=>r.character_evidence.group_reference_reported).length,scenes_with_warnings:rows.filter(r=>r.warnings?.length).length,visual_identity_verified:false};
 }
