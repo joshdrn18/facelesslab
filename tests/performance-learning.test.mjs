@@ -183,3 +183,29 @@ test('duration intelligence does not declare a winner when both metrics move tog
  const r=durationLearning(rows).duration_intelligence;
  assert.equal(r.comparisons[0].pattern,'same_direction');assert.equal(r.review_only,true);assert.equal(r.automatic_winner,false);
 });
+
+test('slot matching recovers feasible pairs stranded by the nearest greedy seed',()=>{
+ const rows=[
+  slotVideo('n1','2026-11-01T05:00:00Z',80),
+  slotVideo('n2','2026-11-08T05:00:00Z',81),
+  slotVideo('e1','2026-11-01T13:00:00Z',90),
+  slotVideo('e2','2026-10-25T13:00:00Z',70),
+  slotVideo('n3','2026-11-20T05:00:00Z',82),
+  slotVideo('e3','2026-11-20T13:00:00Z',84)
+ ];
+ const r=publishingTimeLearning(rows,'2026-11-25','2026-12-22');
+ assert.equal(r.available,true);assert.equal(r.matched_pairs,3);
+ assert.ok(r.pairs.some(p=>p.noon_video_id==='n1'&&p.evening_video_id==='e2'));
+ assert.ok(r.pairs.some(p=>p.noon_video_id==='n2'&&p.evening_video_id==='e1'));
+ assert.equal(new Set(r.pairs.map(p=>p.evening_video_id)).size,3);
+ assert.deepEqual(r.slot_intelligence.retention_distribution,{evening_higher:1,noon_higher:1,within_review_band:1});
+ assert.deepEqual(r.slot_intelligence.watch_distribution,{evening_higher:0,noon_higher:0,within_review_band:3});
+ assert.equal(r.slot_intelligence.unmatched_noon,0);
+ assert.equal(r.slot_intelligence.automatic_schedule_change,false);
+ assert.deepEqual(publishingTimeLearning([...rows].reverse(),'2026-11-25','2026-12-22').pairs,r.pairs);
+});
+test('slot intelligence with insufficient matched samples suppresses distributions',()=>{
+ const r=publishingTimeLearning(slotRows().slice(0,4),'2026-11-10','2026-12-07').slot_intelligence;
+ assert.equal(r.available,false);assert.equal(r.retention_distribution,null);assert.equal(r.watch_distribution,null);
+ assert.equal(r.automatic_schedule_change,false);
+});

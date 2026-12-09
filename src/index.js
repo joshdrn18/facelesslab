@@ -1212,10 +1212,32 @@ function publishingTimeLearning(videos,startDate,endDate){
  const possible=[];
  for(const a of noon)for(const b of evening){const age=Math.abs(a.at-b.at)/86400000,duration=Math.abs(a.duration-b.duration);if(age<=7&&duration<=5)possible.push({a,b,age,duration});}
  possible.sort((x,y)=>x.age-y.age||x.duration-y.duration||x.a.id.localeCompare(y.a.id)||x.b.id.localeCompare(y.b.id));
- const used=new Set(),pairs=[];
- for(const p of possible){if(used.has(p.a.id)||used.has(p.b.id))continue;used.add(p.a.id);used.add(p.b.id);pairs.push({noon_video_id:p.a.id,evening_video_id:p.b.id,publication_age_gap_days:Number(p.age.toFixed(2)),duration_gap_seconds:Number(p.duration.toFixed(2)),evening_minus_noon_retention_pp:Number((p.b.percentage-p.a.percentage).toFixed(2)),evening_minus_noon_watch_seconds:Number((p.b.watch-p.a.watch).toFixed(2))});}
+ // Seed with nearest eligible pairs, then use augmenting paths to recover
+ // feasible pairs stranded by the greedy seed. This maximizes pair count,
+ // not globally minimizes total matching distance.
+ const byNoon=new Map(),byEvening=new Map(),edges=new Map();
+ for(const p of possible){
+  if(!edges.has(p.a.id))edges.set(p.a.id,[]);
+  edges.get(p.a.id).push(p);
+  if(!byNoon.has(p.a.id)&&!byEvening.has(p.b.id)){byNoon.set(p.a.id,p);byEvening.set(p.b.id,p);}
+ }
+ function augment(id,visited){
+  for(const p of edges.get(id)||[]){
+   if(visited.has(p.b.id))continue;
+   visited.add(p.b.id);
+   const owner=byEvening.get(p.b.id);
+   if(!owner||augment(owner.a.id,visited)){
+    byNoon.set(id,p);byEvening.set(p.b.id,p);return true;
+   }
+  }
+  return false;
+ }
+ for(const a of [...noon].sort((a,b)=>a.id.localeCompare(b.id)))if(!byNoon.has(a.id))augment(a.id,new Set());
+ const pairs=[...byNoon.values()].sort((x,y)=>x.age-y.age||x.duration-y.duration||x.a.id.localeCompare(y.a.id)||x.b.id.localeCompare(y.b.id)).map(p=>({noon_video_id:p.a.id,evening_video_id:p.b.id,publication_age_gap_days:Number(p.age.toFixed(2)),duration_gap_seconds:Number(p.duration.toFixed(2)),evening_minus_noon_retention_pp:Number((p.b.percentage-p.a.percentage).toFixed(2)),evening_minus_noon_watch_seconds:Number((p.b.watch-p.a.watch).toFixed(2))}));
  const median=values=>{const a=[...values].sort((x,y)=>x-y),i=Math.floor(a.length/2);return a.length%2?a[i]:(a[i-1]+a[i])/2;};
- return {profile:"publishing-time-learning-v2",available:pairs.length>=3,review_only:true,window:{start_date:startDate,end_date:endDate},slot_tolerance_minutes:30,noon_candidates:noon.length,evening_candidates:evening.length,matched_pairs:pairs.length,pairs,median_evening_minus_noon_retention_pp:pairs.length>=3?Number(median(pairs.map(p=>p.evening_minus_noon_retention_pp)).toFixed(2)):null,median_evening_minus_noon_watch_seconds:pairs.length>=3?Number(median(pairs.map(p=>p.evening_minus_noon_watch_seconds)).toFixed(2)):null,limitations:"Observed top-video cohort, not a randomized timing experiment. Both videos must predate the reporting window; greedy matching limits publication age and duration differences but not topic, audience or distribution. Provider publishedAt may differ from original upload time. No schedule change or best-time claim."};
+ const distribution=(key,threshold)=>pairs.length<3?null:{evening_higher:pairs.filter(p=>p[key]>=threshold).length,noon_higher:pairs.filter(p=>p[key]<=-threshold).length,within_review_band:pairs.filter(p=>Math.abs(p[key])<threshold).length};
+ const slot_intelligence={profile:"slot-matching-v3",available:pairs.length>=3,matching:"maximum-cardinality-nearest-seeded",eligible_pair_edges:possible.length,unmatched_noon:noon.length-pairs.length,unmatched_evening:evening.length-pairs.length,retention_distribution:distribution("evening_minus_noon_retention_pp",5),watch_distribution:distribution("evening_minus_noon_watch_seconds",2),review_thresholds:{retention_pp:5,watch_seconds:2},review_only:true,automatic_schedule_change:false,limitations:"Pair counts and practical review bands are descriptive, not statistical significance; maximum pair count does not guarantee minimum total matching distance."};
+ return {profile:"publishing-time-learning-v2",slot_intelligence,available:pairs.length>=3,review_only:true,window:{start_date:startDate,end_date:endDate},slot_tolerance_minutes:30,noon_candidates:noon.length,evening_candidates:evening.length,matched_pairs:pairs.length,pairs,median_evening_minus_noon_retention_pp:pairs.length>=3?Number(median(pairs.map(p=>p.evening_minus_noon_retention_pp)).toFixed(2)):null,median_evening_minus_noon_watch_seconds:pairs.length>=3?Number(median(pairs.map(p=>p.evening_minus_noon_watch_seconds)).toFixed(2)):null,limitations:"Observed top-video cohort, not a randomized timing experiment. Both videos must predate the reporting window; maximum-cardinality matching limits publication age and duration differences but not topic, audience or distribution. Provider publishedAt may differ from original upload time. No schedule change or best-time claim."};
 }
 // Review-only counterbalanced test design; relative days, no slot reservation or publication.
 function previewControlledExperiment(factor){
