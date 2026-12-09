@@ -1478,7 +1478,9 @@ function validatePilotPublish(body,user,scheduledAt,now){
  return {key:body.production_key,deadline};
 }
 function pilotDeadlineExpired(job,now=Math.floor(Date.now()/1000)){
- return job?.publish_deadline_at!=null&&(!Number.isFinite(Number(job.publish_deadline_at))||now>=Number(job.publish_deadline_at));
+ const value=job?.publish_deadline_at;
+ if(value==null)return Boolean(job?.production_key);
+ return !Number.isSafeInteger(Number(value))||Number(value)<=0||now>=Number(value);
 }
 async function processPublishQueueMessage(message,env) {
  const id=message.body?.job_id;if(!id)return;
@@ -1618,8 +1620,8 @@ async function processYouTubeStatusMessage(message,env) {
  let response,data;
  try{
   const access=await getFreshSocialAccessToken(env,connection);
-  const endpoint="https://www.googleapis.com/youtube/v3/videos?part=status,processingDetails&id="+encodeURIComponent(job.provider_post_id);
-  response=await fetch(endpoint,{headers:{authorization:"Bearer "+access}});
+  const endpoint="https://www.googleapis.com/youtube/v3/videos?part=status,processingDetails,snippet&id="+encodeURIComponent(job.provider_post_id);
+  response=await fetch(endpoint,{headers:{authorization:"Bearer "+access},signal:AbortSignal.timeout(15000)});
   data=await response.json().catch(()=>({}));
  }catch(error){
   if(attempt<20){await env.JOBS.send({type:"check_youtube_status",job_id:id,attempt:attempt+1},{delaySeconds:Math.min(120,attempt*15)});return;}
@@ -1645,13 +1647,17 @@ async function processYouTubeStatusMessage(message,env) {
  const uploadStatus=String(video.status?.uploadStatus||"").toLowerCase();
  const processingStatus=String(video.processingDetails?.processingStatus||"").toLowerCase();
  if(uploadStatus==="processed"||processingStatus==="succeeded"){
+  if(!connection.provider_account_id||video.snippet?.channelId!==connection.provider_account_id){
+   await env.DB.prepare("UPDATE publish_jobs SET error_message='YouTube channel identity could not be verified. Review the existing upload; do not re-upload.',updated_at=unixepoch() WHERE id=? AND status='processing' AND provider_post_id=?").bind(id,job.provider_post_id).run();
+   return;
+  }
   const expectedPrivacy=["public","unlisted","private"].includes(job.privacy)?job.privacy:"private";
   if(video.status?.privacyStatus!==expectedPrivacy){
    await env.DB.prepare("UPDATE publish_jobs SET error_message='YouTube processed the video but privacy does not match the requested setting. Review in YouTube Studio; do not re-upload.',updated_at=unixepoch() WHERE id=? AND status='processing'").bind(id).run();
    return;
   }
-  await env.DB.prepare("UPDATE publish_jobs SET status='published',error_message=NULL,updated_at=unixepoch() WHERE id=?").bind(id).run();
-  await updateProductionScheduleForPublishJob(env,id,"published");
+  const confirmed=await env.DB.prepare("UPDATE publish_jobs SET status='published',error_message=NULL,updated_at=unixepoch() WHERE id=? AND status='processing' AND provider_post_id=?").bind(id,job.provider_post_id).run();
+  if(Number(confirmed.meta?.changes||0)===1)await updateProductionScheduleForPublishJob(env,id,"published");
   return;
  }
  if(["failed","rejected","deleted"].includes(uploadStatus)||processingStatus==="failed"||processingStatus==="rejected"){
@@ -3439,6 +3445,12 @@ async function recoverKnownPublishStatuses(env,now){
  return queued;
 }
 
+async function expireProtectedQueuedJobs(env,now=Math.floor(Date.now()/1000)){
+ // Cancel expired protected jobs before dispatch. Never touch an uncertain upload.
+ const result=await env.DB.prepare("UPDATE publish_jobs SET status='cancelled',error_message='Authorized publishing window expired before dispatch; no provider upload started.',updated_at=? WHERE status='queued' AND production_key IS NOT NULL AND provider_post_id IS NULL AND (publish_deadline_at IS NULL OR typeof(publish_deadline_at)<>'integer' OR publish_deadline_at<=?)").bind(now,now).run();
+ return Number(result.meta?.changes||0);
+}
+
 async function runScheduledMaintenance(env, scheduledTime) {
   const now = Math.floor(Date.now() / 1000);
   const staleBefore = now - 30 * 60;
@@ -3455,6 +3467,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
     "UPDATE publish_jobs SET error_message='Upload status uncertain after worker timeout. Verify on the connected platform; do not resubmit.', updated_at=? WHERE status='uploading' AND provider_post_id IS NULL AND updated_at<? AND error_message IS NULL"
   ).bind(now,staleBefore).run();
 
+  const expiredProtectedJobs=await expireProtectedQueuedJobs(env,now);
   // Dispatch scheduled publishing jobs once their timestamp is due.
   const dueJobs = await env.DB.prepare(
     "SELECT id,scheduled_at FROM publish_jobs WHERE status='queued' AND scheduled_at IS NOT NULL AND scheduled_at<=? AND updated_at<=? ORDER BY scheduled_at ASC LIMIT 10"
@@ -3488,12 +3501,13 @@ async function runScheduledMaintenance(env, scheduledTime) {
     uncertain_uploads_flagged: Number(uncertainUploads.meta?.changes || 0),
     expired_sessions_removed: Number(expiredSessions.meta?.changes || 0),
     scheduled_publish_jobs_dispatched: dispatchedSchedules,
+    protected_jobs_expired_before_dispatch: expiredProtectedJobs,
     status_recovery_queued: statusRecoveryQueued,
   }));
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, textBudgetPreflight, textFailureDisposition, claimScriptGeneration, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, editorialConcepts, calendarInput, titleAndSeriesPlan, previewEditorialCalendar, editorialStrategy, calendarReadiness, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot, selectSocialConnection };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, textBudgetPreflight, textFailureDisposition, claimScriptGeneration, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, editorialConcepts, calendarInput, titleAndSeriesPlan, previewEditorialCalendar, editorialStrategy, calendarReadiness, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, expireProtectedQueuedJobs, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot, selectSocialConnection };
 
 export default {
   async queue(batch, env) {
