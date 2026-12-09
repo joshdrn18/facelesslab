@@ -11,9 +11,14 @@ Release status: **BLOCKED for new automated public uploads**. Code deployment, t
 | Live asset buffer | [48404790125](https://github.com/joshdrn18/facelesslab/actions/runs/48404790125): last confirmed episode 23; saved Part 24 script, voice, visuals and captions ready; next episode after that missing. |
 | Technical production-mode render | [48404790081](https://github.com/joshdrn18/facelesslab/actions/runs/48404790081): V25, 36.101 s, 1083 frames, 168600 ms elapsed, technical score 100/100, 0 irregular intervals. Motion-estimation coverage zero; no subjective visual quality claim. Temporary output removed; no inference, R2 backup or publication. |
 | Budget V3 retest | [48405104308](https://github.com/joshdrn18/facelesslab/actions/runs/48405104308): reported USD 0 through Dec 8, 39 records, 0 neurons, storage 2602167383 bytes, zero infrequent access bytes, Queue billable operations unavailable. BLOCKED. |
-| Queue V4 | PR 65 passed offline CI and merged as 699c850e1eefc71b1f30da7901df3e8c005ad088. Deployment and live verification pending at runbook creation. |
+| Queue V4 | PR 65 passed offline CI and merged as 699c850e1eefc71b1f30da7901df3e8c005ad088. Production build [2aedca8f](https://dash.cloudflare.com/7fba808c5a694f2755dc45ab94cee505/workers/services/view/facelesslab-api/production/builds/2aedca8f-b4c2-42e5-a3ae-121adbc1961d) succeeded; version d8395f0b-af98-4778-9f24-a541b31a6a23 received 100% traffic at observation. |
+| Budget V4 final audit | [48415098498](https://github.com/joshdrn18/facelesslab/actions/runs/48415098498) PASS at 2026-12-09 21:58:53 UTC. USD 0 reported through Dec 8, 39 records, AI neurons 0, R2 bytes 2602167383, infrequent bytes 0, R2 operations 3719, Worker requests 2392, D1 reads 82766, writes 1874, Queue reported seven-day total 6. All safety buffers passed; temporary R2 snapshot, not durable unattended access. PR 67 merged as 8e3f4146b47ec781f62c5d84b437958c7960df9f. |
 | Authorization | Runner and Worker effective episode 21 at live audit. Part 24 not authorized. |
 | D1 inventory | 16 published jobs, 316 completed generations, 16 failed historical generations; no in-flight generation or publishing records in the observed status inventory. All six named supporting tables present. Not a full integrity or backup recovery guarantee. |
+
+## Phase 13 decision
+
+All six engineering and audit workstreams have completed their scoped verification. Autonomous publication remains **BLOCKED**: durable R2 authentication, actual visual inspection and explicit Part 24 authorization remain outstanding. The successful budget result is a point-in-time observation, not a guarantee of zero costs.
 
 ## Required remaining steps
 
