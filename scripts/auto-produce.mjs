@@ -52,16 +52,7 @@ function findCheckpoint(list,title){
  if(!/^[a-f0-9-]{36}$/i.test(b.id)||!Number.isInteger(b.size)||b.size<10000||b.size>85*1024*1024||Number(b.quality)!==720||!Number.isFinite(Number(b.duration))||Number(b.duration)<10||Number(b.duration)>181)throw Error('Stored checkpoint metadata invalid; no automatic re-render');
  return b;
 }
-try{
- token=(await api('/api/auth/login','POST',{email,password})).token;
- if(!token)throw new Error('Login failed');
- if(mode==='public'){
-  if(!pilotOnly)throw Error('Automatic publication requires the saved-asset authorization mode');
-  const health=await api('/api/admin/publishing/health');
-  const gate=validatePublicPublishingHealth(health,authorizedEpisode);
-  if(!gate.accepted)throw Error('Publishing safety gate: '+gate.reasons.join(', ')+'; no upload queued');
- }
- if(mode==='budget-audit'||mode==='public'){
+async function runResourcePreflight(){
   const b=await api('/api/admin/cloudflare-billing');
   const bill=b.billable_usage||{}, ai=b.ai_analytics||{}, today=ai.today||{};
   const summary={billingAvailable:bill.success===true,billedCost:bill.success?bill.total_billed_cost:null,currency:bill.currency||null,billingRecords:bill.record_count??null,usagePeriodTo:bill.period_to||null,aiAnalyticsAvailable:ai.success===true,neurons:today.neurons??null,remainingNeurons:today.remaining_neurons??null};
@@ -95,9 +86,18 @@ try{
   const headroomSafe=Object.entries(limits).every(([key,max])=>Number.isFinite(metrics[key])&&metrics[key]<max)&&metrics.r2InfrequentBytes===0;
   console.log('Production resource preflight: '+JSON.stringify({metrics,limits,metricErrors,planSafe,headroomSafe,checkedAt:resourceAudit.checked_at||null}));
   if(mode==='public'&&(!planSafe||!headroomSafe||resourceAudit.ok!==true))throw Error('Production resource audit incomplete or safety buffer reached; no production started');
-  if(mode==='budget-audit')returnAudit=true;
-  else if(!summary.billingAvailable||!summary.aiAnalyticsAvailable||summary.billingRecords===0||summary.billedCost!==0||!Number.isFinite(summary.neurons)||summary.neurons>=6000)throw new Error('Budget data unavailable or safety threshold reached; production blocked');
+  if(mode==='public'&&(!summary.billingAvailable||!summary.aiAnalyticsAvailable||!Number.isSafeInteger(summary.billingRecords)||summary.billingRecords<=0||summary.billedCost!==0||!Number.isFinite(summary.neurons)||summary.neurons<0||summary.neurons>=6000))throw new Error('Budget data unavailable or safety threshold reached; production blocked');
  }
+try{
+ token=(await api('/api/auth/login','POST',{email,password})).token;
+ if(!token)throw new Error('Login failed');
+ if(mode==='public'){
+  if(!pilotOnly)throw Error('Automatic publication requires the saved-asset authorization mode');
+  const health=await api('/api/admin/publishing/health');
+  const gate=validatePublicPublishingHealth(health,authorizedEpisode);
+  if(!gate.accepted)throw Error('Publishing safety gate: '+gate.reasons.join(', ')+'; no upload queued');
+ }
+ if(mode==='budget-audit'){await runResourcePreflight();returnAudit=true;}
  if(!returnAudit){
  const con=(await api('/api/publishing/connections')).connections||[];
  const activeYouTube=con.filter(c=>c.platform==='youtube'&&c.status==='active');
@@ -147,6 +147,12 @@ try{
    checkpointTitle='FL-CP-'+RENDER_PROFILE+'-'+id+'-'+createHash('sha256').update(checkpointIdentity(id,scriptState,voice,visuals,subtitles)).digest('hex');
    recoveredBackup=findCheckpoint(await api('/api/video-backups'),checkpointTitle);
   }
+ }
+ if(mode==='public'){
+  // Only query account-wide billing after confirming a valid slot, lineage and saved assets.
+  await runResourcePreflight();
+  const remaining=publishingWindow({slot,minimumMinutes:2});
+  if(!remaining.eligible||remaining.target!==publishAt.toISOString())throw Error('Publishing window expired during resource preflight; no render or backup started');
  }
  workdir=await mkdtemp(join(tmpdir(),'facelesslab-'));
  const file=join(workdir,'episode.mp4');

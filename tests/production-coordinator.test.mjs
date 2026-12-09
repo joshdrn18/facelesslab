@@ -115,3 +115,16 @@ test('production buffer is bounded, contiguous and never grants publication perm
  assert.equal(planProductionBuffer(projects,Array(100).fill(jobs[0]),connections,id(20)).complete,false);
  assert.equal(planProductionBuffer(projects,jobs,connections,id(20),4).complete,false);
 });
+
+test('resource preflight is deferred until saved assets and checkpoint inventory are checked',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const source=await readFile(new URL('../scripts/auto-produce.mjs',import.meta.url),'utf8');
+ const audit=source.indexOf("if(mode==='budget-audit'){await runResourcePreflight();returnAudit=true;}");
+ const slot=source.indexOf('const slotGate=');
+ const assets=source.indexOf('const checkpoint=inspectSavedAssets(');
+ const backup=source.indexOf('recoveredBackup=findCheckpoint(');
+ const preflight=source.indexOf('await runResourcePreflight();',audit+90);
+ const window=source.indexOf('const remaining=publishingWindow(',preflight);
+ const render=source.indexOf('workdir=await mkdtemp(');
+ assert.ok(audit>=0&&audit<slot&&slot<assets&&assets<backup&&backup<preflight&&preflight<window&&window<render);
+});
