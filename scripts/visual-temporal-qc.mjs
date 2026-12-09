@@ -1,6 +1,6 @@
 import {execFileSync} from 'node:child_process';
 
-export const VISUAL_QC_PROFILE='visual-temporal-v2';
+export const VISUAL_QC_PROFILE='visual-temporal-v3';
 const W=54,H=96,PIXELS=W*H;
 export function inspectCadence(timestamps,fps,duration){
  if(![24,30].includes(fps)||!Number.isFinite(duration)||duration<1||!Array.isArray(timestamps)||timestamps.length<2||timestamps.length>181*30+4||timestamps.some(t=>!Number.isFinite(t)))throw Error('Invalid decoded timestamps');
@@ -63,12 +63,25 @@ export function inspectVisualSamples(raw,{fps}){
   if(reverse){reversals++;run++;if(stationaryGap>0)bridgedReversals++;maxRun=Math.max(maxRun,run);}else run=0;
   previous=vector;stationaryGap=0;
  }
+ // Non-overlapping four-frame windows expose slow movement below adjacent-frame
+ // quantization. Keep this diagnostic separate from high-confidence jitter gates.
+ const lag=4;let lagPairs=0,lagStationary=0,lagUnknown=0,lagReversals=0,lagPrevious=null;
+ for(let i=lag;i<frames;i+=lag){
+  const vector=displacement(raw.subarray((i-lag)*PIXELS,(i-lag+1)*PIXELS),raw.subarray(i*PIXELS,(i+1)*PIXELS));
+  if(!vector){lagUnknown++;lagPrevious=null;continue;}
+  if(vector.stationary){lagStationary++;lagPrevious=null;continue;}
+  lagPairs++;
+  if(lagPrevious&&vector.dx*lagPrevious.dx+vector.dy*lagPrevious.dy<0)lagReversals++;
+  lagPrevious=vector;
+ }
+ const lagTotal=lagPairs+lagStationary+lagUnknown;
+ const multiscale_motion={lag_frames:lag,windows:lagTotal,reliable_pairs:lagPairs,stationary_windows:lagStationary,unknown_windows:lagUnknown,reversals:lagReversals,coverage:lagTotal?Number((lagPairs/lagTotal).toFixed(4)):null};
  const ratio=n=>Number((n/frames).toFixed(4));
  const warnings=[];
  if(maxDark>=fps*2)warnings.push('SUSTAINED_LOW_EXPOSURE');
  if(maxBright>=fps*2)warnings.push('SUSTAINED_HIGH_EXPOSURE');
  if(maxRun>=4||reversals>=Math.max(8,Math.ceil(frames*.035)))warnings.push('POSSIBLE_CAMERA_JITTER');
- return {profile:VISUAL_QC_PROFILE,frames,analysis_resolution:[W,H],dark_ratio:ratio(dark),bright_ratio:ratio(bright),longest_dark_seconds:maxDark/fps,longest_bright_seconds:maxBright/fps,reliable_motion_pairs:tracked,motion_reversals:reversals,bridged_motion_reversals:bridgedReversals,longest_reversal_run:maxRun,warnings};
+ return {profile:VISUAL_QC_PROFILE,frames,analysis_resolution:[W,H],dark_ratio:ratio(dark),bright_ratio:ratio(bright),longest_dark_seconds:maxDark/fps,longest_bright_seconds:maxBright/fps,reliable_motion_pairs:tracked,motion_reversals:reversals,bridged_motion_reversals:bridgedReversals,longest_reversal_run:maxRun,multiscale_motion,warnings};
 }
 export function inspectVisualTemporal(path,{fps,duration}){
  const json=JSON.parse(execFileSync('ffprobe',['-v','error','-select_streams','v:0','-show_frames','-show_entries','frame=best_effort_timestamp_time','-of','json',path],{encoding:'utf8',timeout:60000,maxBuffer:4*1024*1024}));
