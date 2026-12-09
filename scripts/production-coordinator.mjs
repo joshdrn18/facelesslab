@@ -67,3 +67,28 @@ export function validatePublicPublishingHealth(health,authorizedEpisode){
  if(health?.unknown_uploads!==0)reasons.push('uncertain_uploads_or_missing_status');
  return {accepted:reasons.length===0,reasons};
 }
+
+// Mirror the server-side public daily cap and slot collision guard before expensive work.
+export function inspectPublishingSlot(jobs,targetMs){
+ const reasons=[];
+ if(!Array.isArray(jobs)||jobs.length>=100||!Number.isSafeInteger(targetMs)||targetMs<=0||targetMs%1000!==0)return {accepted:false,reasons:['incomplete_slot_inventory'],publicCount:null};
+ const day=ms=>Math.floor((ms+7*3600000)/86400000);
+ const seconds=v=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0&&v<=8640000000000?v:null;
+ let publicCount=0,seriesCount=0;
+ for(const job of jobs){
+  if(!job||typeof job.platform!=='string'){reasons.push('invalid_job_record');continue;}
+  if(job.platform!=='youtube')continue;
+  const part=Number(String(job.title||'').match(/\\bPart\\s+(\\d+)\\b/i)?.[1]||0);
+  const scheduled=job.scheduled_at==null?null:seconds(job.scheduled_at);
+  if(job.scheduled_at!=null&&scheduled===null){reasons.push('invalid_job_timestamp');continue;}
+  const at=scheduled??seconds(job.created_at);
+  if((job.privacy==='public'||part>20)&&at===null){reasons.push('invalid_job_timestamp');continue;}
+  if(at!==null&&day(at*1000)===day(targetMs)){
+   if(job.privacy==='public')publicCount++;
+   if(part>20)seriesCount++;
+  }
+  if(scheduled!==null&&Math.abs(scheduled*1000-targetMs)<60000)reasons.push('slot_already_used');
+ }
+ if(publicCount>=2||seriesCount>=2)reasons.push('daily_cap_reached');
+ return {accepted:reasons.length===0,reasons:[...new Set(reasons)],publicCount};
+}

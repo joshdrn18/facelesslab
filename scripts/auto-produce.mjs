@@ -1,5 +1,5 @@
 import { publishingWindow } from './publishing-window.mjs';
-import { inspectSavedAssets, validateProductionQuality, seriesEpisode, selectSavedSeriesEpisode, validatePublicPublishingHealth } from './production-coordinator.mjs';
+import { inspectSavedAssets, validateProductionQuality, seriesEpisode, selectSavedSeriesEpisode, validatePublicPublishingHealth, inspectPublishingSlot } from './production-coordinator.mjs';
 import { renderSavedEpisode, RENDER_PROFILE } from './render-saved-episode.mjs';
 import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -104,13 +104,13 @@ try{
  if(activeYouTube.length!==1)throw Error('Automatic series runner requires exactly one active YouTube channel; no upload queued');
  const connectionId=activeYouTube[0].id;
  if(!connectionId)throw Error('YouTube connection identity unavailable');
- let jobs=(await api('/api/publishing/jobs')).jobs||[];
- if(mode==='public'&&(!Array.isArray(jobs)||jobs.length>=100))throw Error('Publishing inventory incomplete or possibly truncated');
+ const initialJobs=(await api('/api/publishing/jobs')).jobs;
+ if(mode==='public'&&(!Array.isArray(initialJobs)||initialJobs.length>=100))throw Error('Publishing inventory incomplete or possibly truncated');
+ let jobs=initialJobs||[];
  const publicParts=jobs.filter(j=>j.platform==='youtube'&&j.connection_id===connectionId&&j.privacy==='public'&&j.status==='published'&&j.provider_post_id&&seriesEpisode(j.title)>=20);
  const latest=Math.max(...publicParts.map(j=>seriesEpisode(j.title)),20);
- const localDay=t=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jakarta',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(t));
- const todaysJobs=jobs.filter(j=>j.platform==='youtube'&&episode(j.title)>20&&localDay(Number(j.scheduled_at||j.created_at)*1000)===localDay(Date.now()));
- if(mode==='public'&&(todaysJobs.length>=2||todaysJobs.some(j=>Math.abs(Number(j.scheduled_at)*1000-publishAt.getTime())<60000))){console.log('Daily two-episode cap or publishing slot already used');}
+ const slotGate=mode==='public'?inspectPublishingSlot(jobs,publishAt.getTime()):{accepted:true};
+ if(!slotGate.accepted){console.log('::notice::Publishing slot blocked: '+slotGate.reasons.join(', '));}
  else{
  const next=mode==='public'?authorizedEpisode:latest+1;
  if(mode==='public'&&latest+1!==authorizedEpisode)throw Error('Next episode does not match explicit authorization; no upload queued');
@@ -264,6 +264,11 @@ try{
   const freshConnections=(await api('/api/publishing/connections')).connections;
   const active=Array.isArray(freshConnections)?freshConnections.filter(c=>c.platform==='youtube'&&c.status==='active'):[];
   if(active.length!==1||active[0].id!==connectionId)throw Error('YouTube channel changed during rendering; checkpoint retained');
+  const finalSlot=inspectPublishingSlot(jobs,publishAt.getTime());
+  if(!finalSlot.accepted)throw Error('Publishing slot changed: '+finalSlot.reasons.join(', ')+'; checkpoint retained');
+  const freshProjects=(await api('/api/projects')).projects;
+  const freshProject=selectSavedSeriesEpisode(freshProjects,jobs,connectionId,anchor,authorizedEpisode);
+  if(freshProject.id!==id)throw Error('Series lineage changed during rendering; checkpoint retained');
  }
  if(publishAt&&publishAt.getTime()-Date.now()<120000)throw Error('Publishing window expired before queue request; checkpoint retained');
  const job=(await api('/api/publishing/jobs','POST',{backup_id:backup.id,platform:'youtube',connection_id:connectionId,title,description,hashtags:(Array.isArray(script.hashtags)?script.hashtags:[]).join(' '),tags,privacy:mode,scheduled_at:(publishAt||new Date(Date.now()+90000)).toISOString(),...(mode==='public'?{production_key:'facelesslab:kenji:part:'+authorizedEpisode,project_id:id,publish_deadline_at:new Date(publishAt.getTime()+300000).toISOString()}: {})})).job;
