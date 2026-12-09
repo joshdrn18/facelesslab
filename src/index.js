@@ -1134,6 +1134,19 @@ function retentionBeatIntelligence(curve,duration){
  return {profile:"retention-beat-intelligence-v3",milestones,sustained_decreases:selected.map(({from_index,to_index,...v})=>v),review_focus:opening<=-10?"opening":selected.length?"sustained_decline":"no_threshold_crossed",review_only:true,automatic_changes:false,limitations:"Observed aggregate watch ratios only. Milestones use the first reported segment at or after the target time; thresholds are editorial review heuristics, not validated causal effects or individual exits."};
 }
 
+// Opening diagnostics use the same complete provider curve. Do not infer hook
+// style from titles, confuse aggregate ratios with swipes, or select a winner.
+function inspectHookPerformance(curve,duration){
+ const index=seconds=>Math.max(0,Math.min(99,Math.ceil(seconds/duration*100-1e-9)-1));
+ const first=curve[0],three=curve[index(3)],ten=curve[index(10)];
+ const pp=(a,b)=>Number(((b.watch_ratio-a.watch_ratio)*100).toFixed(2));
+ const early=pp(first,three),continuation=pp(three,ten);
+ const openingReview=early<=-10,continuationReview=continuation<=-10;
+ const focus=openingReview&&continuationReview?"opening_and_followthrough":openingReview?"opening":continuationReview?"followthrough":"no_threshold_crossed";
+ const prompts={opening:"Review whether the first visible action and spoken line establish stakes clearly.",followthrough:"Review whether the opening promise is followed by a concrete payoff or progression.",opening_and_followthrough:"Review both the initial stakes and the transition into the next story beat.",no_threshold_crossed:"No opening threshold crossed; do not infer that this hook is optimal."};
+ return {profile:"hook-performance-v3",review_only:true,automatic_winner:false,hook_style_verified:false,opening_change_pp:early,followthrough_change_pp:continuation,first_reported_seconds:first.elapsed_seconds,opening_sample_seconds:three.elapsed_seconds,followthrough_sample_seconds:ten.elapsed_seconds,review_focus:focus,review_prompt:prompts[focus],recovery_after_opening:openingReview&&continuation>=5,experiment_preview:focus==="no_threshold_crossed"?null:previewControlledExperiment("hook"),limitations:"Aggregate reported watch ratios, not swipe-away rate, individual exits or causal hook effects. Samples are at or after target times, not exact timestamps. No hook style attribution or automatic winner."};
+}
+
 // YouTube reports 100 normalized time segments. Never interpolate missing evidence.
 function inspectAudienceRetention(rows,video){
  const blocked=reason=>({profile:"audience-retention-v2",available:false,reason,review_only:true});
@@ -1157,7 +1170,7 @@ function inspectAudienceRetention(rows,video){
   if(delta<=-10)drops.push({from_seconds:a.elapsed_seconds,to_seconds:b.elapsed_seconds,watch_ratio_change_pp:delta});
  }
  drops.sort((a,b)=>a.watch_ratio_change_pp-b.watch_ratio_change_pp);
- return {profile:"audience-retention-v2",available:true,video_id:video.video_id,duration_seconds:duration,engaged_views:video.engaged_views,review_only:true,curve,opening:{first_reported_seconds:first.elapsed_seconds,first_watch_ratio:first.watch_ratio,near_three_seconds:hook.elapsed_seconds,watch_ratio:hook.watch_ratio,change_pp:Number(((hook.watch_ratio-first.watch_ratio)*100).toFixed(2)),hypothesis:"Review the opening for clarity and pacing; no automatic hook winner."},largest_decreases:drops.slice(0,5),beat_intelligence:retentionBeatIntelligence(curve,duration),limitations:"Audience watch ratio may exceed 1 due to repeat plays. Decreases are aggregate segment differences, not individual viewer exits or swipe-away rates. The first reported segment is not time zero; the nearest segment at or after three seconds is not an exact three-second retention measure. Engaged views are a screening criterion, not the retention ratio denominator."};
+ return {profile:"audience-retention-v2",available:true,video_id:video.video_id,duration_seconds:duration,engaged_views:video.engaged_views,review_only:true,curve,opening:{first_reported_seconds:first.elapsed_seconds,first_watch_ratio:first.watch_ratio,near_three_seconds:hook.elapsed_seconds,watch_ratio:hook.watch_ratio,change_pp:Number(((hook.watch_ratio-first.watch_ratio)*100).toFixed(2)),hypothesis:"Review the opening for clarity and pacing; no automatic hook winner."},largest_decreases:drops.slice(0,5),beat_intelligence:retentionBeatIntelligence(curve,duration),hook_performance:inspectHookPerformance(curve,duration),limitations:"Audience watch ratio may exceed 1 due to repeat plays. Decreases are aggregate segment differences, not individual viewer exits or swipe-away rates. The first reported segment is not time zero; the nearest segment at or after three seconds is not an exact three-second retention measure. Engaged views are a screening criterion, not the retention ratio denominator."};
 }
 
 // Compare observed provider publication times, not planned job times.

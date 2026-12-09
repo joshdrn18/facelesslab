@@ -146,3 +146,21 @@ test('opening decline is a review signal, not a causal hook verdict',()=>{
  assert.equal(b.review_only,true);
  assert.match(b.limitations,/not validated causal effects/);
 });
+
+test('hook performance separates opening from followthrough without inferring hook style',()=>{
+ const analyze=fn=>inspectAudienceRetention(Array.from({length:100},(_,i)=>({elapsedVideoTimeRatio:(i+1)/100,audienceWatchRatio:fn(i)})),retentionVideo).hook_performance;
+ const first=analyze(i=>i<3?1.2:1);
+ assert.equal(first.review_focus,'opening');assert.equal(first.opening_change_pp,-20);
+ assert.equal(first.opening_sample_seconds,3.2);assert.equal(first.followthrough_sample_seconds,10);
+ assert.equal(first.hook_style_verified,false);assert.equal(first.automatic_winner,false);
+ assert.equal(first.experiment_preview.factor,'hook');assert.equal(first.experiment_preview.reserved,false);
+ const next=analyze(i=>i<12?1.1:.8);
+ assert.equal(next.review_focus,'followthrough');assert.equal(next.followthrough_change_pp,-30);
+ const both=analyze(i=>i<3?1.2:i<12?1:.8);
+ assert.equal(both.review_focus,'opening_and_followthrough');
+ const recovery=analyze(i=>i<3?1.2:i<12?.9:1.1);
+ assert.equal(recovery.recovery_after_opening,true);
+ const flat=analyze(()=>1.3);
+ assert.equal(flat.review_focus,'no_threshold_crossed');assert.equal(flat.experiment_preview,null);
+ assert.equal(inspectAudienceRetention(curve().slice(1),retentionVideo).hook_performance,undefined);
+});
