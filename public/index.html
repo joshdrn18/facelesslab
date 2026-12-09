@@ -1060,6 +1060,9 @@ textarea{line-height:1.65}
 .fl-audit-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:12px}.fl-audit-card{border:1px solid #34425e;background:#121b2c;border-radius:12px;padding:14px;min-width:0}.fl-audit-card b{display:block;font-size:14px;overflow-wrap:anywhere}.fl-audit-card strong{display:block;font-size:20px;margin:8px 0;overflow-wrap:anywhere}.fl-audit-card small{display:block;font-size:11px;color:#b0bed1}.fl-audit-track{height:7px;border-radius:8px;background:#29354b;overflow:hidden;margin:10px 0}.fl-audit-track span{display:block;height:100%;background:#75d8c4}.fl-audit-track.warn span{background:#f5bd66}.fl-audit-track.stop span{background:#ff858d}
 .fl-retention-chart{display:block;width:100%;max-height:240px;background:#101827;border:1px solid #34425e;border-radius:10px;margin-top:10px}.fl-retention-toolbar{display:flex;gap:8px;flex-wrap:wrap}.fl-retention-toolbar select{flex:1;min-width:160px}.fl-retention-toolbar button{min-height:42px}
 @media(max-width:760px){.fl-audit-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:440px){.fl-audit-grid{grid-template-columns:1fr}}
+/* Recovery and channel management — scoped responsive workspace */
+.fl-ops-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px}.fl-ops-card{padding:14px;background:#121b2c;border:1px solid #34425e;border-radius:12px;min-width:0}.fl-ops-card h4{margin:0 0 7px;overflow-wrap:anywhere}.fl-ops-card p{font-size:12px;color:#b5c2d8;overflow-wrap:anywhere}.fl-ops-card button{min-height:42px}.fl-ops-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid #34425e;font-size:12px}.fl-ops-row span{min-width:0;overflow-wrap:anywhere}.fl-ops-row strong{flex-shrink:0}.fl-ops-warning{border-left:3px solid #f5bd66;padding:9px 12px;background:#272332;color:#f1dfc4;border-radius:7px;margin:8px 0;font-size:12px}
+@media(max-width:650px){.fl-ops-grid{grid-template-columns:minmax(0,1fr)}}
 </style>
 </head>
 <body>
@@ -1135,7 +1138,7 @@ textarea{line-height:1.65}
      </section>
      <section class="youtube-analytics-card" style="margin-top:14px" aria-labelledby="performanceLearningTitle">
       <div class="cc-head"><div><span class="content-label">AUDIENCE LEARNING</span><h4 id="performanceLearningTitle" style="margin:6px 0">Performance feedback</h4><p class="muted" style="font-size:11px">Compare reported watch metrics. Suggested experiments require review; no automatic changes to production.</p></div><button class="secondary" id="loadPerformanceLearning" type="button">Analyze watch metrics</button></div>
-      <p class="muted" id="performanceLearningNotice" role="status" aria-live="polite">Not requested.</p><div id="performanceLearningResults"></div><section class="fl-pipeline" aria-labelledby="flRetentionTitle"><h4 id="flRetentionTitle">Audience retention curve</h4><p class="muted">Select one eligible video after loading watch metrics. Makes a separate YouTube report request.</p><div class="fl-retention-toolbar"><select id="flRetentionVideo" aria-label="Retention video"><option value="">Analyze watch metrics first</option></select><button class="secondary" type="button" id="flRetentionLoad">Inspect retention</button></div><p class="muted" id="flRetentionNotice" role="status" aria-live="polite">No retention curve requested.</p><div id="flRetentionChart"></div></section><section class="cc-card" style="margin-top:12px"><h4>Connected channel overview</h4><p class="muted">Shared account-level AI limits; no additional allowance per channel.</p><div id="multiChannelSummary"></div></section>
+      <p class="muted" id="performanceLearningNotice" role="status" aria-live="polite">Not requested.</p><div id="performanceLearningResults"></div><section class="fl-pipeline" aria-labelledby="flRetentionTitle"><h4 id="flRetentionTitle">Audience retention curve</h4><p class="muted">Select one eligible video after loading watch metrics. Makes a separate YouTube report request.</p><div class="fl-retention-toolbar"><select id="flRetentionVideo" aria-label="Retention video"><option value="">Analyze watch metrics first</option></select><button class="secondary" type="button" id="flRetentionLoad">Inspect retention</button></div><p class="muted" id="flRetentionNotice" role="status" aria-live="polite">No retention curve requested.</p><div id="flRetentionChart"></div></section><section class="cc-card" style="margin-top:12px"><h4>Connected channel overview</h4><p class="muted">Shared account-level AI limits; no additional allowance per channel.</p><div class="fl-office-toolbar"><button class="secondary" type="button" id="flChannelRefresh">Refresh channel inventory</button></div><p id="flChannelNotice" class="muted" role="status" aria-live="polite">Not checked.</p><div id="multiChannelSummary" class="fl-ops-grid"></div></section>
       <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px"><button class="secondary" id="saveLearningSnapshot" type="button">Collect &amp; save watch report</button><button class="secondary" id="refreshLearningHistory" type="button">Refresh history</button></div>
       <section class="fl-learn-workspace" aria-labelledby="flLearnHeading">
  <div class="fl-learn-heading"><div><span class="content-label">SELF-LEARNING · EVIDENCE CENTER</span><h4 id="flLearnHeading">Strategy workspace</h4><p>Real channel evidence, controlled experiments and weekly review readiness.</p></div><span class="status">Review only</span></div>
@@ -1259,7 +1262,7 @@ textarea{line-height:1.65}
     <p class="muted" id="ccNotice" role="status" aria-live="polite">Not checked.</p>
     <div id="ccControls" class="cc-card"></div>
     <div class="cc-grid" id="ccGrid"></div>
-    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:14px"><button class="secondary" id="ccRecover" type="button" disabled>Check stale upload statuses</button><small class="muted">Status checks only · max 5 · never reuploads.</small></div>
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:14px"><button class="secondary" id="ccRecover" type="button" disabled>Check stale upload statuses</button><small class="muted">Status checks only · max 5 · never reuploads.</small></div><section class="fl-pipeline" aria-labelledby="flRecoveryTitle"><div class="fl-office-top"><div><span class="content-label">SAFE RECOVERY · READ ONLY</span><h3 id="flRecoveryTitle">Recovery queue inspection</h3><p>Stale uploads and processing records older than 30 minutes.</p></div><button class="secondary" type="button" id="flRecoveryRefresh">Inspect recovery queue</button></div><p id="flRecoveryNotice" class="muted" role="status" aria-live="polite">Not inspected.</p><div id="flRecoveryItems" class="fl-ops-grid"></div></section>
    </section>
    <div class="admin-metrics">
     <article class="stat"><span>Total members</span><strong id="adminMembersTotal">—</strong></article>
@@ -1659,6 +1662,21 @@ async function refreshAdminAiUsage(){
  }finally{if(button){button.disabled=false;button.textContent="↻ Refresh";}}
 }
 let ccLoading=false;
+function flRecoveryAction(row){return row?.provider_known===1&&["youtube","tiktok"].includes(row.platform)&&row.action==="status_check_only"?"Status check only":"Manual provider review — do not re-upload";}
+let flRecoveryEpoch=0;
+$("flRecoveryRefresh")?.addEventListener("click",async()=>{
+ if(currentUser?.role!=="admin")return;
+ const b=$("flRecoveryRefresh"),notice=$("flRecoveryNotice"),host=$("flRecoveryItems"),epoch=++flRecoveryEpoch,session=token;
+ b.disabled=true;host.textContent="";notice.textContent="Reading recovery records…";
+ try{
+ const d=await api("/api/admin/publishing/recovery-preview");
+ if(epoch!==flRecoveryEpoch||session!==token||currentUser?.role!=="admin")return;
+ if(d.profile!=="recovery-preview-v2"||!Array.isArray(d.items))throw Error("Recovery inventory unavailable.");
+ host.innerHTML=d.items.map(r=>'<article class="fl-ops-card"><h4>'+escapeHtml(r.title||"Untitled job")+'</h4><p>'+escapeHtml(r.platform)+' · '+escapeHtml(r.status)+'</p><p>'+escapeHtml(flRecoveryAction(r))+'</p><small class="muted">Last update: '+escapeHtml(Number.isFinite(r.updated_at)?new Date(r.updated_at*1000).toLocaleString():"Unknown")+'</small></article>').join("")||'<p class="muted">No stale upload or processing records returned.</p>';
+ notice.textContent=d.items.length+" returned records"+(d.truncated?" · limited to 50":"")+". "+d.note;
+ }catch(error){if(epoch===flRecoveryEpoch&&session===token)notice.textContent=error.message||"Recovery inventory unavailable.";}finally{b.disabled=false;}
+});
+
 async function refreshCommandCenter(){
  if(currentUser?.role!=="admin"||ccLoading)return;
  ccLoading=true;
@@ -2630,13 +2648,34 @@ function analyticsChannelQuery(prefix){
  if(!id)throw Error("Select a YouTube channel first.");
  return prefix+"connection_id="+encodeURIComponent(id);
 }
+function flChannelCounts(rows){
+ if(!Array.isArray(rows)||rows.some(r=>typeof r?.status!=="string"||!Number.isSafeInteger(r.count)||r.count<0))return "Unavailable";
+ return rows.length?rows.map(r=>r.status.replaceAll("_"," ")+" "+r.count).join(" · "):"No records";
+}
+let flChannelEpoch=0;
 async function refreshChannelSummary(){
- const host=$("multiChannelSummary");if(!host)return;
+ const host=$("multiChannelSummary"),notice=$("flChannelNotice"),b=$("flChannelRefresh");if(!host||!notice||!b)return;
+ const epoch=++flChannelEpoch,session=token;b.disabled=true;host.textContent="";notice.textContent="Loading owned channel records…";
  try{
   const d=await api("/api/publishing/channel-summary");
-  host.innerHTML=(d.channels||[]).map(c=>'<article class="cc-card"><b>'+escapeHtml(c.display_name||c.platform_user_id)+'</b><p class="muted">'+escapeHtml(c.platform)+' · '+escapeHtml(c.status)+'</p><p>Publishing: '+escapeHtml((c.jobs||[]).map(j=>j.status+" "+j.count).join(" · ")||"No jobs")+'</p><p>Production: '+escapeHtml((c.schedules||[]).map(j=>j.status+" "+j.count).join(" · ")||"No schedules")+'</p></article>').join("")||'<p class="muted">No channels connected.</p>';
- }catch(error){host.textContent=error.message||"Channel summary unavailable.";}
+  if(epoch!==flChannelEpoch||session!==token)return;
+  if(!Array.isArray(d.channels))throw Error("Channel inventory unavailable.");
+  const cards=d.channels.map(c=>'<article class="fl-ops-card"><h4>'+escapeHtml(c.display_name||c.platform_user_id||"Unnamed channel")+'</h4><p>'+escapeHtml(c.platform)+' · '+escapeHtml(c.status)+'</p><p>Publishing: '+escapeHtml(flChannelCounts(c.jobs))+'</p><p>Production: '+escapeHtml(flChannelCounts(c.schedules))+'</p>'+(c.platform==="youtube"&&c.status==="active"&&/^[a-f0-9-]{36}$/i.test(c.id)?'<button class="secondary" type="button" data-fl-channel="'+escapeHtml(c.id)+'">Inspect analytics</button>':'')+'</article>').join("");
+  host.innerHTML=cards||'<p class="muted">No channels connected.</p>';
+  notice.textContent=d.channels.length+" owned channel records · "+(d.budget_scope||"Shared account-level guard.");
+  if(d.profile==="channel-summary-v2"){
+   const orphanJobs=flChannelCounts(d.unassigned_jobs),orphanSchedules=flChannelCounts(d.unassigned_schedules);
+   host.insertAdjacentHTML("beforeend",'<article class="fl-ops-card"><h4>Unassigned / disconnected records</h4><p>Publishing: '+escapeHtml(orphanJobs)+'</p><p>Production: '+escapeHtml(orphanSchedules)+'</p><p class="muted">Review these records before preparing another upload.</p></article>');
+  }
+ }catch(error){if(epoch===flChannelEpoch&&session===token)notice.textContent=error.message||"Channel summary unavailable.";}finally{b.disabled=false;}
 }
+$("flChannelRefresh")?.addEventListener("click",refreshChannelSummary);
+$("multiChannelSummary")?.addEventListener("click",event=>{
+ const button=event.target.closest("[data-fl-channel]");if(!button)return;
+ const id=button.dataset.flChannel,select=$("analyticsConnection");
+ if(!select||![...select.options].some(o=>o.value===id)){ $("flChannelNotice").textContent="Refresh connections before selecting this channel.";return;}
+ select.value=id;select.dispatchEvent(new Event("change"));select.scrollIntoView({block:"center"});select.focus();
+});
 $("analyticsConnection")?.addEventListener("change",()=>{for(const id of ["ytAnalyticsViews","ytAnalyticsLikes","ytAnalyticsComments","ytAnalyticsSubs","ytAnalyticsEngagement"]){const el=$(id);if(el)el.textContent="—";}const chart=$("youtubeAnalyticsChart"),top=$("youtubeAnalyticsTop");if(chart)chart.textContent="Loading selected channel…";if(top)top.textContent="Loading selected channel…";buildYouTubeContentInsights(null);renderPerformanceLearning(null);refreshYouTubeAnalytics().catch(()=>{});refreshLearningHistory().catch(()=>{});});
 $("productionSchedulePlatform")?.addEventListener("change",syncConnectionSelectors);
 $("publishPlatform")?.addEventListener("change",syncConnectionSelectors);
@@ -3396,7 +3435,7 @@ $("passwordForm").addEventListener("submit",async(event)=>{
  finally{button.disabled=false;button.textContent="Update password";}
 });
 $("logoutBtn").addEventListener("click", async () => {
- closeFlMedia();flPipelineEpoch++;flResourceEpoch++;flRetentionEpoch++;
+ closeFlMedia();flPipelineEpoch++;flResourceEpoch++;flRetentionEpoch++;flRecoveryEpoch++;flChannelEpoch++;$("flRecoveryItems").textContent="";$("multiChannelSummary").textContent="";
  try { await api("/api/auth/logout", { method: "POST" }); } catch {}
  token = ""; localStorage.removeItem("facelesslab_token"); currentUser = null;
  $("appScreen").classList.add("hidden"); $("authScreen").classList.remove("hidden"); $("authForm").reset(); setAuthMode("login");
