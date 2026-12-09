@@ -51,3 +51,22 @@ for(const direction of ['left','right','up','down'])test('real feathered '+direc
   assert.ok(blue(5,...p)>180&&red(5,...p)<50);
  }
 });
+
+test('transition only blends the prefix and preserves full-length 720p tail',{timeout:90000},()=>{
+ const fps=30,frames=7,currentFrames=121,w=720,h=1280;
+ const graph=transitionGraph({kind:'dissolve',frames,previousFrames:121,currentFrames,fps});
+ assert.match(graph,/tpad=stop_mode=clone:stop=6,/);
+ assert.match(graph,/trim=end_frame=7,/);
+ assert.match(graph,/trim=start_frame=7,/);
+ assert.match(graph,/concat=n=2:v=1:a=0/);
+ const out=execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','color=red:s='+w+'x'+h+':r=30:d=5','-f','lavfi','-i','color=blue:s='+w+'x'+h+':r=30:d=5','-filter_complex_threads','1','-filter_complex',graph+';[v]scale=16:16,format=rgb24[out]','-map','[out]','-frames:v',String(currentFrames),'-threads','1','-f','rawvideo','-pix_fmt','rgb24','pipe:1'],{timeout:80000,maxBuffer:200000});
+ const bytes=16*16*3;
+ assert.equal(out.length,bytes*currentFrames);
+ assert.ok(out[0]>180&&out[2]<50);
+ for(const n of [6,7,60,120])assert.ok(out[n*bytes+2]>180&&out[n*bytes]<50);
+});
+test('transition without a tail never constructs an empty concat branch',()=>{
+ const graph=transitionGraph({kind:'reveal',direction:'left',frames:6,previousFrames:24,currentFrames:6,fps:24});
+ assert.ok(!graph.includes('concat='));
+ assert.match(graph,/tpad=stop_mode=clone:stop=5,/);
+});

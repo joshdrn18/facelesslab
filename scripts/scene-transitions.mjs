@@ -26,14 +26,18 @@ export function transitionGraph({kind,frames,previousFrames,currentFrames,fps,di
  if(!['dissolve','reveal'].includes(kind)||![24,30].includes(fps)||![frames,previousFrames,currentFrames].every(Number.isSafeInteger)||frames<3||frames>Math.round(fps*.3)||previousFrames<frames||currentFrames<frames)throw Error('Invalid transition graph');
  const p='min(1,max(0,T*'+fps+'/'+(frames-1)+'))';
  if(!['left','right','up','down'].includes(direction))throw Error('Invalid transition direction');
- // Quintic temporal easing and a feathered cubic spatial edge prevent abrupt
- // acceleration or a sharp line across the incoming image. Both endpoints are exact.
- const ease='('+p+'*'+p+'*'+p+'*(10-15*'+p+'+6*'+p+'*'+p+'))';
+ // Cache polynomial terms per pixel; blend ONLY the transition prefix.
+ const ease='st(0,'+p+');st(1,ld(0)*ld(0)*ld(0)*(10-15*ld(0)+6*ld(0)*ld(0)));';
  const axis=['left','right'].includes(direction)?'W':'H';
  const coordinate={right:'X',left:'(W-1-X)',down:'Y',up:'(H-1-Y)'}[direction];
- const edge='min(1,max(0,('+ease+'*('+axis+'+'+axis+'*0.24)-'+coordinate+')/('+axis+'*0.24)))';
- const w=kind==='reveal'?'('+edge+'*'+edge+'*(3-2*'+edge+'))':ease;
- const expr='A*(1-('+w+'))+B*('+w+')';
- return '[0:v]trim=start_frame='+(previousFrames-1)+':end_frame='+previousFrames+',settb=1/'+fps+',setpts=0,tpad=stop_mode=clone:stop='+(currentFrames-1)+',setpts=N,format=yuv444p[a];'+
- '[1:v]settb=1/'+fps+',setpts=N,format=yuv444p[b];[a][b]blend=all_expr=\''+expr+'\':shortest=1,format=yuv420p,setsar=1[v]';
+ const edge='st(2,min(1,max(0,(ld(1)*('+axis+'+'+axis+'*0.24)-'+coordinate+')/('+axis+'*0.24))));';
+ const expr=ease+(kind==='reveal'?edge+'A+(B-A)*ld(2)*ld(2)*(3-2*ld(2))':'A+(B-A)*ld(1)');
+ const hasTail=currentFrames>frames;
+ const prefix='[0:v]trim=start_frame='+(previousFrames-1)+':end_frame='+previousFrames+',settb=1/'+fps+',setpts=0,tpad=stop_mode=clone:stop='+(frames-1)+',setpts=N,format=yuv444p[a];';
+ const incoming=hasTail?'[1:v]split=2[head][tail];[head]':'[1:v]';
+ const blend=incoming+'trim=end_frame='+frames+',settb=1/'+fps+',setpts=N,format=yuv444p[b];[a][b]blend=all_expr=\''+expr+'\':shortest=1,format=yuv420p,setsar=1';
+ if(!hasTail)return prefix+blend+'[v]';
+ // A separate passthrough tail avoids evaluating blend expressions across the
+ // remaining scene. Normalize both timestamps before concat, then restore CFR.
+ return prefix+blend+'[prefix];[tail]trim=start_frame='+frames+',settb=1/'+fps+',setpts=N,format=yuv420p,setsar=1[rest];[prefix][rest]concat=n=2:v=1:a=0,settb=1/'+fps+',setpts=N[v]';
 }

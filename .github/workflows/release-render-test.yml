@@ -4,7 +4,7 @@ on:
     branches: ['phase5-release-verification', 'part24-render-verification', 'phase11-narration-sound-v3']
     paths: ['.github/workflows/release-render-test.yml']
 # Explicit workflow-only trigger: avoid consuming runner time on every source edit.
-# Phase 11 V24: bounded real-media verification, with original Foley enabled for QA.
+# Phase 11 V25: bounded-prefix transition regression on real saved media, with original Foley enabled for QA.
 permissions:
   contents: read
 jobs:
@@ -90,7 +90,7 @@ jobs:
             const qc=render.media_quality;
             const report={episode:24,render,qc,decision:validateProductionQuality(qc),elapsed_ms:Math.round(performance.now()-started),noInference:true,noBackupWrite:true,noPublishing:true};
             if(render.profile!==RENDER_PROFILE||qc?.profile!==QUALITY_PROFILE||qc.metrics?.temporal?.scan_passes!==1||qc.quality_score?.complete!==true)throw Error('Release render or quality profile mismatch');
-            if(render.audio_mastering?.profile!=='narration-first-v3'||render.sound_design?.profile!=='procedural-sfx-v3'||render.sound_design?.enabled!==true||render.grading?.profile!=='source-aware-color-v3'||render.transitions?.profile!=='frame-preserving-v3'||!qc.quality_score.slow_motion_evidence)throw Error('Phase 11 evidence missing');
+            if(render.audio_mastering?.profile!=='narration-first-v3'||render.sound_design?.profile!=='procedural-sfx-v3'||render.sound_design?.enabled!==true||render.grading?.profile!=='source-aware-color-v3'||render.transitions?.profile!=='frame-preserving-v3'||render.transitions?.processing!=='bounded-prefix'||!qc.quality_score.slow_motion_evidence)throw Error('Phase 11 evidence missing');
             console.log(JSON.stringify(report));
             await appendFile(process.env.GITHUB_STEP_SUMMARY,'### Real saved media test\n\n'+JSON.stringify(report,null,2)+'\n');
             if(!report.decision.accepted)throw Error('Real media QC failed: '+report.decision.reasons.join(', '));
