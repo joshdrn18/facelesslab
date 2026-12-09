@@ -1107,6 +1107,33 @@ function durationLearning(videos){
  return {profile:"duration-learning-v2",available:comparable.length>=2,eligible_videos:eligible.length,groups,review_only:true,proposal:comparable.length>=2?{hypothesis:"Test two duration bands on original episodes while keeping hook format, topic and slot comparable.",minimum_videos_per_variant:3,minimum_engaged_views_per_video:100,primary_metric:"average_view_percentage",guardrail_metric:"average_view_duration",decision:"Manual review; do not select a winner from these observational groups."}:null,limitations:"Actual YouTube duration only; 15–60 second video cohort is not verified Shorts-only. Retention and watch seconds have different interpretations. Topic, format, audience mix, age and top-video selection may confound comparisons."};
 }
 
+// Analyze aggregate curve changes, not viewer exits or individual watch paths.
+// Use exact observed samples rather than interpolating timestamps.
+function retentionBeatIntelligence(curve,duration){
+ const point=seconds=>curve[Math.max(0,Math.min(99,Math.ceil(seconds/duration*100-1e-9)-1))];
+ const anchor=curve[0];
+ const milestone=(label,row)=>({label,elapsed_seconds:row.elapsed_seconds,watch_ratio:row.watch_ratio,change_from_first_pp:Number(((row.watch_ratio-anchor.watch_ratio)*100).toFixed(2))});
+ const milestones=[milestone("opening_3s",point(3)),milestone("opening_10s",point(10)),milestone("quarter",curve[24]),milestone("midpoint",curve[49]),milestone("three_quarters",curve[74]),milestone("last_reported",curve[99])];
+ // Find sustained declines over three consecutive five-percent steps.
+ // A single spike or immediate recovery is not counted as a sustained decline.
+ const candidates=[];
+ for(let i=4;i+15<100;i+=5){
+  const p=[curve[i],curve[i+5],curve[i+10],curve[i+15]];
+  const changes=p.slice(1).map((v,j)=>(v.watch_ratio-p[j].watch_ratio)*100);
+  const total=changes.reduce((a,b)=>a+b,0);
+  if(changes.every(v=>v<=-2+1e-8)&&total<=-15+1e-8)candidates.push({from_index:i,to_index:i+15,from_seconds:p[0].elapsed_seconds,to_seconds:p[3].elapsed_seconds,watch_ratio_change_pp:Number(total.toFixed(2))});
+ }
+ candidates.sort((a,b)=>a.watch_ratio_change_pp-b.watch_ratio_change_pp||a.from_index-b.from_index);
+ const selected=[];
+ for(const c of candidates){
+  if(selected.some(v=>c.from_index<v.to_index&&c.to_index>v.from_index))continue;
+  selected.push(c);
+  if(selected.length===3)break;
+ }
+ const opening=milestones[0].change_from_first_pp;
+ return {profile:"retention-beat-intelligence-v3",milestones,sustained_decreases:selected.map(({from_index,to_index,...v})=>v),review_focus:opening<=-10?"opening":selected.length?"sustained_decline":"no_threshold_crossed",review_only:true,automatic_changes:false,limitations:"Observed aggregate watch ratios only. Milestones use the first reported segment at or after the target time; thresholds are editorial review heuristics, not validated causal effects or individual exits."};
+}
+
 // YouTube reports 100 normalized time segments. Never interpolate missing evidence.
 function inspectAudienceRetention(rows,video){
  const blocked=reason=>({profile:"audience-retention-v2",available:false,reason,review_only:true});
@@ -1130,7 +1157,7 @@ function inspectAudienceRetention(rows,video){
   if(delta<=-10)drops.push({from_seconds:a.elapsed_seconds,to_seconds:b.elapsed_seconds,watch_ratio_change_pp:delta});
  }
  drops.sort((a,b)=>a.watch_ratio_change_pp-b.watch_ratio_change_pp);
- return {profile:"audience-retention-v2",available:true,video_id:video.video_id,duration_seconds:duration,engaged_views:video.engaged_views,review_only:true,curve,opening:{first_reported_seconds:first.elapsed_seconds,first_watch_ratio:first.watch_ratio,near_three_seconds:hook.elapsed_seconds,watch_ratio:hook.watch_ratio,change_pp:Number(((hook.watch_ratio-first.watch_ratio)*100).toFixed(2)),hypothesis:"Review the opening for clarity and pacing; no automatic hook winner."},largest_decreases:drops.slice(0,5),limitations:"Audience watch ratio may exceed 1 due to repeat plays. Decreases are aggregate segment differences, not individual viewer exits or swipe-away rates. The first reported segment is not time zero; the nearest segment at or after three seconds is not an exact three-second retention measure. Engaged views are a screening criterion, not the retention ratio denominator."};
+ return {profile:"audience-retention-v2",available:true,video_id:video.video_id,duration_seconds:duration,engaged_views:video.engaged_views,review_only:true,curve,opening:{first_reported_seconds:first.elapsed_seconds,first_watch_ratio:first.watch_ratio,near_three_seconds:hook.elapsed_seconds,watch_ratio:hook.watch_ratio,change_pp:Number(((hook.watch_ratio-first.watch_ratio)*100).toFixed(2)),hypothesis:"Review the opening for clarity and pacing; no automatic hook winner."},largest_decreases:drops.slice(0,5),beat_intelligence:retentionBeatIntelligence(curve,duration),limitations:"Audience watch ratio may exceed 1 due to repeat plays. Decreases are aggregate segment differences, not individual viewer exits or swipe-away rates. The first reported segment is not time zero; the nearest segment at or after three seconds is not an exact three-second retention measure. Engaged views are a screening criterion, not the retention ratio denominator."};
 }
 
 // Compare observed provider publication times, not planned job times.

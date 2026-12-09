@@ -115,3 +115,34 @@ test('experiment preview balances variants and slots and cannot reserve or publi
  }
  assert.equal(previewControlledExperiment('everything'),null);
 });
+
+test('retention beats use observed milestones, preserve replays, and identify sustained declines',()=>{
+ const rows=Array.from({length:100},(_,i)=>({elapsedVideoTimeRatio:(i+1)/100,audienceWatchRatio:1.2-i*.012}));
+ const r=inspectAudienceRetention(rows,retentionVideo);
+ const b=r.beat_intelligence;
+ assert.equal(b.profile,'retention-beat-intelligence-v3');
+ assert.equal(b.milestones[0].elapsed_seconds,3.2);
+ assert.equal(b.milestones[1].elapsed_seconds,10);
+ assert.equal(b.milestones[3].elapsed_seconds,20);
+ assert.equal(b.milestones[5].elapsed_seconds,40);
+ assert.ok(b.milestones[0].watch_ratio>1);
+ assert.ok(b.sustained_decreases.length>0&&b.sustained_decreases.length<=3);
+ assert.equal(b.review_focus,'sustained_decline');
+ assert.equal(b.automatic_changes,false);
+ for(const v of b.sustained_decreases)assert.ok(v.watch_ratio_change_pp<=-15);
+ for(let i=0;i<b.sustained_decreases.length;i++)for(let j=i+1;j<b.sustained_decreases.length;j++){const a=b.sustained_decreases[i],c=b.sustained_decreases[j];assert.ok(a.to_seconds<=c.from_seconds||c.to_seconds<=a.from_seconds);}
+});
+test('a temporary drop and recovery is not classified as a sustained decline',()=>{
+ const rows=Array.from({length:100},(_,i)=>({elapsedVideoTimeRatio:(i+1)/100,audienceWatchRatio:i===24?.5:1}));
+ const b=inspectAudienceRetention(rows,retentionVideo).beat_intelligence;
+ assert.equal(b.sustained_decreases.length,0);
+ assert.equal(b.review_focus,'no_threshold_crossed');
+ assert.equal(inspectAudienceRetention(rows.slice(1),retentionVideo).beat_intelligence,undefined);
+});
+test('opening decline is a review signal, not a causal hook verdict',()=>{
+ const rows=Array.from({length:100},(_,i)=>({elapsedVideoTimeRatio:(i+1)/100,audienceWatchRatio:i<3?1.1:.8}));
+ const b=inspectAudienceRetention(rows,retentionVideo).beat_intelligence;
+ assert.equal(b.review_focus,'opening');
+ assert.equal(b.review_only,true);
+ assert.match(b.limitations,/not validated causal effects/);
+});
