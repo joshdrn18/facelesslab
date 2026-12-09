@@ -57,3 +57,23 @@ for (const scenario of ["lost claim", "missing media", "provider timeout", "conf
   }
  });
 }
+
+for(const scenario of ["matching channel","wrong channel","wrong privacy","lost status claim"]){
+ test("YouTube confirmation: "+scenario,async()=>{
+  const begin=source.indexOf("async function processYouTubeStatusMessage("),finish=source.indexOf("async function processTikTokStatusMessage(",begin);
+  assert.ok(begin>=0&&finish>begin);
+  const writes=[],schedules=[];
+  const run=new Function("getFreshSocialAccessToken","fetch","updateProductionScheduleForPublishJob",source.slice(begin,finish)+"\nreturn processYouTubeStatusMessage;")(
+   async()=>"test-token",async(url,options)=>{
+    assert.match(url,/part=status,processingDetails,snippet/);
+    assert.ok(options.signal);
+    return {ok:true,json:async()=>({items:[{id:"video123",status:{uploadStatus:"processed",privacyStatus:scenario==="wrong privacy"?"private":"public"},snippet:{channelId:scenario==="wrong channel"?"other":"channel-a"}}]})};
+   },async(...args)=>schedules.push(args));
+  const env={DB:{prepare(sql){let args=[];const q={bind(...v){args=v;return q;},async first(){if(sql.includes("publish_jobs"))return {id:"j",provider_post_id:"video123",privacy:"public",connection_id:"c",user_id:"u"};return {id:"c",platform_user_id:"channel-a"};},async run(){writes.push({sql,args});return {meta:{changes:scenario==="lost status claim"?0:1}};}};return q;}},JOBS:{async send(){throw Error("Unexpected dispatch");}}};
+  await run({body:{job_id:"j"}},env);
+  assert.equal(schedules.length,scenario==="matching channel"?1:0);
+  const publication=writes.find(w=>w.sql.includes("SET status='published'"));
+  if(scenario==="matching channel"||scenario==="lost status claim"){assert.ok(publication);assert.match(publication.sql,/status='processing' AND provider_post_id=\?/);}
+  else {assert.equal(publication,undefined);assert.ok(writes.some(w=>w.sql.includes("error_message")));}
+ });
+}
