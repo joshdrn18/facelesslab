@@ -61,3 +61,29 @@ export function refineSourceGrade(grade,tone){
  if(tone.mean>190&&tone.p10>100)return {grade:{...grade,brightness:bounded(grade.brightness-.006,-.012,.012),contrast:bounded(grade.contrast-.008,1,1.06)},adjustment:'highlight-restraint'};
  return {grade:{...grade},adjustment:'preserved'};
 }
+
+// Conservative clip-tail measurements; never reconstruct missing highlights or shadows.
+export function measureSourceExposure(raw){
+ const tone=measureSourceTone(raw);
+ let low=0,high=0;
+ for(const value of raw){if(value<=8)low++;if(value>=247)high++;}
+ return {...tone,shadow_tail:low/raw.length,highlight_tail:high/raw.length};
+}
+export function protectSourceGrade(grade,tone){
+ const refined=refineSourceGrade(grade,tone);
+ if(!tone||refined.adjustment==='unavailable'||!Number.isFinite(tone.shadow_tail)||!Number.isFinite(tone.highlight_tail)||tone.shadow_tail<0||tone.highlight_tail<0||tone.shadow_tail+tone.highlight_tail>1)return {...refined,exposure_protection:'unavailable'};
+ let next={...refined.grade},reasons=[];
+ if(tone.highlight_tail>=.08){
+  next.contrast=Math.min(next.contrast,1.015);
+  next.brightness=Math.min(next.brightness,0);
+  next.gamma=Math.min(next.gamma,1.01);
+  reasons.push('highlight-tail');
+ }
+ if(tone.shadow_tail>=.12){
+  next.contrast=Math.min(next.contrast,1.02);
+  next.brightness=Math.max(next.brightness,-.004);
+  reasons.push('shadow-tail');
+ }
+ gradingFilter(next);
+ return {grade:next,adjustment:refined.adjustment,exposure_protection:reasons.join('+')||'not-needed'};
+}

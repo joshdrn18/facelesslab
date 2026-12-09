@@ -30,8 +30,11 @@ export function atmospherePlan({scene,index,width,height,fps,frames,enabled=true
  let state=seedFor(index+':'+mood);
  const random=()=>{state=(Math.imul(state,1664525)+1013904223)>>>0;return state/4294967296;};
  const seconds=frames/fps;
+ // Close and detail shots get fewer, fainter particles to protect facial detail.
+ const close=['close','detail'].includes(String(scene?.shot_size||'').trim().toLowerCase())||/\b(extreme close.up|close.up|macro|headshot)\b/i.test(String(scene?.visual_prompt||''));
+ const count=close?Math.ceil(preset.count*.5):preset.count;
  const particles=[];
- for(let i=0;i<preset.count;i++){
+ for(let i=0;i<count;i++){
   // Leave the central character area and lower subtitle zone unobstructed.
   const side=i%2===0?-1:1;
   const x=(side<0?.055:.79)+random()*.125;
@@ -42,9 +45,9 @@ export function atmospherePlan({scene,index,width,height,fps,frames,enabled=true
   const glyph=size*3;
   const x1=Math.max(.025,Math.min(.975-glyph/width,x+vx*seconds));
   const y1=Math.max(.035,Math.min(.69-glyph/height,y+vy*seconds));
-  particles.push({x0:x*width,x1:x1*width,y0:y*height,y1:y1*height,size,alpha:preset.alpha*(.65+random()*.35),color:preset.color});
+  particles.push({x0:x*width,x1:x1*width,y0:y*height,y1:y1*height,size,alpha:preset.alpha*(close?.65:1)*(.65+random()*.35),color:preset.color});
  }
- return {mood,particles,frames,fps,width,height};
+ return {mood,particles,frames,fps,width,height,detail_protection:close};
 }
 export function atmosphereFilter(plan){
  if(!plan||!Array.isArray(plan.particles)||plan.particles.length>14)throw Error('Invalid atmosphere plan');
