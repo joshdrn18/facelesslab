@@ -1302,6 +1302,27 @@ function performanceFeedback(videos){
  return {available:true,eligible_videos:entries.length,median_average_view_percentage:Number(baseline.toFixed(2)),videos:entries,duration_learning:durationLearning(cohort),experiments,limitations:"Descriptive comparison of reported top videos, not causal attribution. Average view percentage is not first-seconds retention or swipe rate; loops can exceed 100%. No automatic model training or strategy mutation."};
 }
 
+// A weekly review of saved 28-day evidence, never a fabricated seven-day KPI.
+function weeklyGrowthIntelligence(row,report,rows,now){
+ const blocked=reason=>({profile:"weekly-growth-intelligence-v3",available:false,reason,review_only:true,automatic_changes:false});
+ const date=value=>{if(typeof value!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(value))return NaN;const t=Date.parse(value+"T00:00:00Z");return Number.isFinite(t)&&new Date(t).toISOString().slice(0,10)===value?t:NaN;};
+ const start=date(row.start_date),end=date(row.end_date),observed=Number(row.observed_at)*1000;
+ if(!Number.isFinite(start)||end-start!==27*86400000||!Number.isFinite(observed)||observed<end+86400000||observed>now||now-observed>7*86400000)return blocked("A fresh complete 28-day observation is required.");
+ if(!Array.isArray(report.videos))return blocked("Legacy summary has no video-level evidence.");
+ const feedback=performanceFeedback(report.videos);
+ if(!feedback.available)return blocked(feedback.reason);
+ const median=values=>{const a=[...values].sort((x,y)=>x-y),i=Math.floor(a.length/2);return a.length%2?a[i]:(a[i-1]+a[i])/2;};
+ const history=learningHistoryComparison(rows,now);
+ const aligned=history.available&&history.latest.start_date===row.start_date&&history.latest.end_date===row.end_date&&history.latest.observed_at===Number(row.observed_at);
+ const trend=aligned?{available:true,shared_videos:history.shared_videos,median_retention_change_pp:history.median_paired_delta_percentage_points,retention_direction:history.direction,watch_guardrail:history.watch_guardrail,earlier:history.earlier,latest:history.latest}: {available:false,reason:history.available?"Historical evidence does not align with this reviewed observation.":history.reason};
+ const focus=[];
+ if(trend.available&&trend.retention_direction==="lower")focus.push("review_opening_and_pacing");
+ if(trend.available&&trend.watch_guardrail?.available&&trend.watch_guardrail.direction==="lower")focus.push("review_watch_time");
+ if(feedback.duration_learning.available)focus.push("review_duration_tradeoffs");
+ if(!trend.available)focus.push("collect_comparable_history");
+ return {profile:"weekly-growth-intelligence-v3",available:true,review_only:true,automatic_changes:false,review_window_days:28,collection_age_hours:Number(((now-observed)/3600000).toFixed(2)),eligible_videos:feedback.eligible_videos,median_view_percentage:feedback.median_average_view_percentage,median_watch_seconds:Number(median(feedback.videos.map(v=>v.average_view_duration)).toFixed(2)),trend,review_focus:focus.length?focus:["maintain_and_collect"],limitations:"Weekly review cadence, not seven-day channel growth. Uses equal-video medians from saved top-video cohorts, not total channel views or causal estimates. No automatic changes."};
+}
+
 function learningWeeklyReport(rows,now=Date.now()){
  const cutoff=Math.floor(now/1000)-7*86400;
  const eligible=(Array.isArray(rows)?rows:[]).filter(r=>Number(r.observed_at)>=cutoff&&Number(r.observed_at)<=Math.floor(now/1000)&&Number(r.range_days)===28);
@@ -1309,7 +1330,7 @@ function learningWeeklyReport(rows,now=Date.now()){
  const first=sorted[0];let report=null;
  try{report=first?JSON.parse(first.report_json):null;}catch{}
  if(!first||report?.available!==true)return {available:false,reason:"No eligible saved 28-day watch report collected during the last seven days."};
- return {available:true,observed_at:Number(first.observed_at),start_date:first.start_date,end_date:first.end_date,eligible_videos:report.eligible_videos,median_average_view_percentage:report.median_average_view_percentage,experiments:report.experiments||[],note:"Latest saved 28-day report collected this week; not a seven-day performance measurement or a causal comparison."};
+ return {available:true,observed_at:Number(first.observed_at),start_date:first.start_date,end_date:first.end_date,eligible_videos:report.eligible_videos,median_average_view_percentage:report.median_average_view_percentage,experiments:report.experiments||[],growth_intelligence:weeklyGrowthIntelligence(first,report,rows,now),note:"Latest saved 28-day report collected this week; not a seven-day performance measurement or a causal comparison."};
 }
 // Compare only non-overlapping equal-length reporting periods with shared videos.
 // This is descriptive evidence, not an A/B experiment or a causal effect estimate.
@@ -1348,7 +1369,10 @@ function learningHistoryComparison(rows,now=Date.now()){
  const median=values=>{const x=[...values].sort((a,b)=>a-b),i=Math.floor(x.length/2);return x.length%2?x[i]:(x[i-1]+x[i])/2;};
  const videos=shared.map(id=>({video_id:id,earlier_average_view_percentage:earlier.ids.get(id).average_view_percentage,latest_average_view_percentage:latest.ids.get(id).average_view_percentage,delta_percentage_points:Number((latest.ids.get(id).average_view_percentage-earlier.ids.get(id).average_view_percentage).toFixed(2))}));
  const delta=Number(median(videos.map(v=>v.delta_percentage_points)).toFixed(2));
- return {profile:"learning-history-v2",available:true,review_only:true,earlier:{start_date:earlier.start_date,end_date:earlier.end_date},latest:{start_date:latest.start_date,end_date:latest.end_date},shared_videos:videos.length,median_paired_delta_percentage_points:delta,direction:delta>=5?"higher":delta<=-5?"lower":"within_review_band",videos,limitations:"Descriptive comparison of shared videos over non-overlapping 28-day windows. Audience mix, video age, reporting delay and top-video selection may differ. Not a causal experiment, first-seconds retention measure, or automatic strategy change."};
+ const watchRows=shared.map(id=>[earlier.ids.get(id).average_view_duration,latest.ids.get(id).average_view_duration]).filter(pair=>pair.every(v=>typeof v==="number"&&Number.isFinite(v)&&v>0));
+ const watchDelta=watchRows.length===shared.length?Number(median(watchRows.map(([a,b])=>b-a)).toFixed(2)):null;
+ const watch_guardrail={available:watchDelta!==null,matched_videos:watchRows.length,required_videos:shared.length,median_paired_watch_seconds:watchDelta,direction:watchDelta===null?null:watchDelta>=2?"higher":watchDelta<=-2?"lower":"within_review_band"};
+ return {profile:"learning-history-v2",available:true,review_only:true,watch_guardrail,earlier:{start_date:earlier.start_date,end_date:earlier.end_date,observed_at:earlier.observed/1000},latest:{start_date:latest.start_date,end_date:latest.end_date,observed_at:latest.observed/1000},shared_videos:videos.length,median_paired_delta_percentage_points:delta,direction:delta>=5?"higher":delta<=-5?"lower":"within_review_band",videos,limitations:"Descriptive comparison of shared videos over non-overlapping 28-day windows. Audience mix, video age, reporting delay and top-video selection may differ. Not a causal experiment, first-seconds retention measure, or automatic strategy change."};
 }
 
 // A deterministic strategy recommendation from persisted, fresh channel evidence.
