@@ -86,3 +86,15 @@ test('retention explorer requires full finite curve and preserves repeat plays',
  assert.equal(ctx.flRetentionPoints([{...curve[0],elapsed_ratio:0},...curve.slice(1)]),null);
  for(const id of ['flResourceTitle','flResourceRefresh','flResourceNotice','flResourceGrid','flRetentionTitle','flRetentionVideo','flRetentionLoad','flRetentionNotice','flRetentionChart'])assert.equal([...html.matchAll(new RegExp('id="'+id+'"','g'))].length,1);
 });
+
+test('recovery UI never recommends re-upload and channel counts preserve unknowns',()=>{
+ const ctx=vm.createContext({});
+ for(const [start,end] of [['function flRecoveryAction(','let flRecoveryEpoch='],['function flChannelCounts(','let flChannelEpoch=']]){const i=script.indexOf(start),j=script.indexOf(end,i);assert.ok(i>=0&&j>i);vm.runInContext(script.slice(i,j),ctx);}
+ assert.equal(ctx.flRecoveryAction({provider_known:1,platform:'youtube',action:'status_check_only'}),'Status check only');
+ for(const r of [{provider_known:0,platform:'youtube',action:'status_check_only'},{provider_known:1,platform:'unknown',action:'status_check_only'},null])assert.match(ctx.flRecoveryAction(r),/do not re-upload/);
+ assert.equal(ctx.flChannelCounts(null),'Unavailable');
+ assert.equal(ctx.flChannelCounts([{status:'queued',count:-1}]),'Unavailable');
+ assert.equal(ctx.flChannelCounts([]),'No records');
+ assert.equal(ctx.flChannelCounts([{status:'published',count:2}]),'published 2');
+ for(const id of ['flRecoveryTitle','flRecoveryRefresh','flRecoveryNotice','flRecoveryItems','flChannelRefresh','flChannelNotice'])assert.equal([...html.matchAll(new RegExp('id="'+id+'"','g'))].length,1);
+});
