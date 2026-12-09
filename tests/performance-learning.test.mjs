@@ -164,3 +164,48 @@ test('hook performance separates opening from followthrough without inferring ho
  assert.equal(flat.review_focus,'no_threshold_crossed');assert.equal(flat.experiment_preview,null);
  assert.equal(inspectAudienceRetention(curve().slice(1),retentionVideo).hook_performance,undefined);
 });
+
+test('duration intelligence distinguishes retention/watch-time tradeoffs and variability',()=>{
+ const rows=[...Array.from({length:3},(_,i)=>({...video('short'+i,95+i*5),duration_seconds:25,average_view_duration:23+i})),...Array.from({length:3},(_,i)=>({...video('long'+i,70+i*5),duration_seconds:50,average_view_duration:34+i}))];
+ const r=durationLearning(rows).duration_intelligence;
+ assert.equal(r.available,true);assert.equal(r.automatic_winner,false);
+ assert.deepEqual(r.comparisons,[{shorter_band:'15–29s',longer_band:'45–60s',longer_minus_shorter_retention_pp:-25,longer_minus_shorter_watch_seconds:11,pattern:'tradeoff'}]);
+ assert.equal(r.variability[0].retention_mad_pp,5);
+ assert.equal(r.variability[0].watch_mad_seconds,1);
+ assert.equal(r.variability[1].retention_mad_pp,null);
+ assert.match(r.limitations,/not statistical significance/);
+ const missing=durationLearning(rows.slice(0,4)).duration_intelligence;
+ assert.equal(missing.available,false);assert.deepEqual(missing.comparisons,[]);
+ assert.equal(durationLearning([...rows,rows[0]]).duration_intelligence.available,false);
+});
+test('duration intelligence does not declare a winner when both metrics move together',()=>{
+ const rows=[...Array.from({length:3},(_,i)=>({...video('a'+i,70),duration_seconds:25,average_view_duration:20})),...Array.from({length:3},(_,i)=>({...video('b'+i,90),duration_seconds:50,average_view_duration:40}))];
+ const r=durationLearning(rows).duration_intelligence;
+ assert.equal(r.comparisons[0].pattern,'same_direction');assert.equal(r.review_only,true);assert.equal(r.automatic_winner,false);
+});
+
+test('slot matching recovers feasible pairs stranded by the nearest greedy seed',()=>{
+ const rows=[
+  slotVideo('n1','2026-11-01T05:00:00Z',80),
+  slotVideo('n2','2026-11-08T05:00:00Z',81),
+  slotVideo('e1','2026-11-01T13:00:00Z',90),
+  slotVideo('e2','2026-10-25T13:00:00Z',70),
+  slotVideo('n3','2026-11-20T05:00:00Z',82),
+  slotVideo('e3','2026-11-20T13:00:00Z',84)
+ ];
+ const r=publishingTimeLearning(rows,'2026-11-25','2026-12-22');
+ assert.equal(r.available,true);assert.equal(r.matched_pairs,3);
+ assert.ok(r.pairs.some(p=>p.noon_video_id==='n1'&&p.evening_video_id==='e2'));
+ assert.ok(r.pairs.some(p=>p.noon_video_id==='n2'&&p.evening_video_id==='e1'));
+ assert.equal(new Set(r.pairs.map(p=>p.evening_video_id)).size,3);
+ assert.deepEqual(r.slot_intelligence.retention_distribution,{evening_higher:1,noon_higher:1,within_review_band:1});
+ assert.deepEqual(r.slot_intelligence.watch_distribution,{evening_higher:0,noon_higher:0,within_review_band:3});
+ assert.equal(r.slot_intelligence.unmatched_noon,0);
+ assert.equal(r.slot_intelligence.automatic_schedule_change,false);
+ assert.deepEqual(publishingTimeLearning([...rows].reverse(),'2026-11-25','2026-12-22').pairs,r.pairs);
+});
+test('slot intelligence with insufficient matched samples suppresses distributions',()=>{
+ const r=publishingTimeLearning(slotRows().slice(0,4),'2026-11-10','2026-12-07').slot_intelligence;
+ assert.equal(r.available,false);assert.equal(r.retention_distribution,null);assert.equal(r.watch_distribution,null);
+ assert.equal(r.automatic_schedule_change,false);
+});
