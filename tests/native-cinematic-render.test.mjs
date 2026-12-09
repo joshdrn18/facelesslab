@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { planSoundDesign,synthesizeSoundWav } from '../scripts/sound-design.mjs';
-import { allocateSceneFrames,cameraFilter,buildCaptionAss,renderCinematic,sceneDirection,transitionFrames,AUDIO_MASTER_FILTER,sceneMotion,sceneGrade,planEditorialPacing } from '../scripts/native-cinematic-render.mjs';
+import { allocateSceneFrames,cameraFilter,cameraTravel,buildCaptionAss,renderCinematic,sceneDirection,transitionFrames,AUDIO_MASTER_FILTER,sceneMotion,sceneGrade,planEditorialPacing } from '../scripts/native-cinematic-render.mjs';
 
 test('scene frames cover exact total without gaps or rounding drift',()=>{
   for(const fps of [24,30]){
@@ -131,4 +131,20 @@ test('editorial planner preserves speech timing and explicit camera choices',()=
  assert.deepEqual(plan.map(s=>s.shot),['push','hold','hold','pull']);
  assert.ok(planEditorialPacing(scenes,frames,30,'off').every(s=>s.shot==='hold'&&s.motion==='off'));
  assert.throws(()=>planEditorialPacing(scenes,[90],30,'cinematic'));
+});
+
+test('camera travel is duration aware and bounded at 24 and 30 fps',()=>{
+ for(const fps of [24,30]){
+  const plan=(seconds,mode='cinematic')=>cameraTravel({fps,frames:Math.round(seconds*fps)+1,mode,direction:'track-left'});
+  assert.equal(plan(.25).hold,true);
+  assert.ok(plan(.6).pan<plan(2).pan);
+  assert.ok(plan(2,'gentle').pan<plan(2,'dynamic').pan);
+  for(const [mode,limit] of [['gentle',.020],['cinematic',.034],['dynamic',.044]])for(const seconds of [.5,.7,1,2,5,10]){
+   const p=plan(seconds,mode);
+   assert.ok(p.peakTrackSpeed<=limit+1e-9,JSON.stringify(p));
+   assert.ok(p.peakZoomSpeed<=limit+1e-9,JSON.stringify(p));
+  }
+  assert.ok(!cameraFilter(480,854,fps,6,0,'dynamic','push').includes('perspective'));
+ }
+ assert.throws(()=>cameraTravel({fps:25,frames:30}));
 });

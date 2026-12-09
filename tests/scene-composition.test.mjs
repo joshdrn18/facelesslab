@@ -54,3 +54,26 @@ test('moving contained source retains both edge markers and changes framing smoo
  assert.ok(markers.at(-1)>markers[0]+3,'camera push changes edge separation');
  assert.ok(markers.slice(1).every((v,i)=>v>=markers[i]-.5),'no significant reverse motion');
 });
+
+test('shot-aware composition accounts for initial crop plus animated zoom',()=>{
+ const geometry={sourceWidth:530,sourceHeight:854,width:480,height:854};
+ const close=planComposition({shot_size:'close'},geometry);
+ const detail=planComposition({shot_size:'detail'},geometry);
+ const action=planComposition({shot_size:'action'},geometry);
+ assert.equal(close.fit,'contain');
+ assert.equal(detail.fit,'contain');
+ assert.equal(action.fit,'cover');
+ assert.ok(action.worst_axis_retained>=action.minimum_axis_retained);
+ const medium=planComposition({shot_size:'medium'},{...geometry,sourceWidth:550});
+ assert.equal(medium.fit,'cover');
+ assert.ok(medium.maxZoom<1.10);
+ assert.ok(medium.worst_axis_retained>=medium.minimum_axis_retained);
+ assert.equal(planComposition({shot_size:'action',focal_point:{x:.95,y:.5}},geometry).fit_reason,'edge_focal_point');
+ for(const size of ['establishing','full','medium','close','detail','action']){
+  for(const sourceWidth of [400,480,500,530,640,854,1200]){
+   const p=planComposition({shot_size:size},{...geometry,sourceWidth});
+   assert.ok(p.maxZoom>=1.035&&p.maxZoom<=1.12);
+   assert.ok(p.worst_axis_retained>=p.minimum_axis_retained);
+  }
+ }
+});

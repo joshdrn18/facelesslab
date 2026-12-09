@@ -1,11 +1,11 @@
 // Storyboard-aware composition. No face detector or inferred subject coordinates.
 const profiles=Object.freeze({
- establishing:{zoom:1.045,speed:.55,pan:.08},
- full:{zoom:1.055,speed:.65,pan:.09},
- medium:{zoom:1.10,speed:.85,pan:.12},
- close:{zoom:1.055,speed:.60,pan:.07},
- detail:{zoom:1.035,speed:.45,pan:.05},
- action:{zoom:1.12,speed:1,pan:.16}
+ establishing:{zoom:1.045,speed:.55,pan:.08,minRetained:.90},
+ full:{zoom:1.055,speed:.65,pan:.09,minRetained:.90},
+ medium:{zoom:1.10,speed:.85,pan:.12,minRetained:.82},
+ close:{zoom:1.055,speed:.60,pan:.07,minRetained:.92},
+ detail:{zoom:1.035,speed:.45,pan:.05,minRetained:.95},
+ action:{zoom:1.12,speed:1,pan:.16,minRetained:.80}
 });
 export function shotSize(scene){
  const hint=String(scene?.shot_size||'').toLowerCase().trim();
@@ -23,13 +23,17 @@ export function planComposition(scene,{sourceWidth,sourceHeight,width,height}){
  const size=shotSize(scene),p=profiles[size];
  const ratio=(sourceWidth/sourceHeight)/(width/height);
  const retained=Math.min(ratio,1/ratio);
- // Preserve the entire original frame when a cover crop would discard >25%.
- // An actual detector is required before making more aggressive crop decisions.
- const fit=retained<.75?'contain':'cover';
  const focus=scene?.focal_point;
  const valid=focus&&typeof focus.x==='number'&&typeof focus.y==='number'&&Number.isFinite(focus.x)&&Number.isFinite(focus.y)&&focus.x>=0&&focus.x<=1&&focus.y>=0&&focus.y<=1;
+ const edgeFocus=Boolean(valid&&[focus.x,focus.y].some(v=>v<.15||v>.85));
+ // Account for both the initial aspect crop and the maximum animated zoom.
+ // This is a geometric framing budget, not subject or face detection.
+ const edgeGuard=edgeFocus&&retained<.98;
+ const cropBudgetExceeded=retained/1.035<p.minRetained;
+ const fit=edgeGuard||cropBudgetExceeded?'contain':'cover';
+ const maxZoom=fit==='contain'?1.045:Math.min(p.zoom,retained/p.minRetained);
  const clamp=n=>Math.max(.35,Math.min(.65,n));
- return {shot_size:size,fit,source_retained:Math.round(retained*1000)/1000,anchorX:valid?clamp(focus.x):.5,anchorY:valid?clamp(focus.y):.5,anchor_source:valid?'storyboard':'center',maxZoom:fit==='contain'?1.045:p.zoom,motionScale:p.speed,panScale:p.pan};
+ return {shot_size:size,fit,source_retained:Math.round(retained*1000)/1000,anchorX:valid?clamp(focus.x):.5,anchorY:valid?clamp(focus.y):.5,anchor_source:valid?'storyboard':'center',maxZoom,motionScale:p.speed,panScale:p.pan,framing_policy:'shot-aware-crop-budget-v3',fit_reason:edgeGuard?'edge_focal_point':cropBudgetExceeded?'crop_budget':'cover_within_budget',minimum_axis_retained:p.minRetained,worst_axis_retained:fit==='contain'?1:Math.round(retained/maxZoom*1000)/1000};
 }
 export function compositionFilter(width,height,composition,{motionSafe=false}={}){
  if(![480,720,1080].includes(width)||height!==({480:854,720:1280,1080:1920})[width]||!composition||!['cover','contain'].includes(composition.fit)||![composition.anchorX,composition.anchorY].every(n=>Number.isFinite(n)&&n>=.35&&n<=.65))throw Error('Invalid framing parameters');
