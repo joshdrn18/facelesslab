@@ -1,5 +1,5 @@
 import { publishingWindow } from './publishing-window.mjs';
-import { inspectSavedAssets, validateProductionQuality, seriesEpisode, selectSavedSeriesEpisode } from './production-coordinator.mjs';
+import { inspectSavedAssets, validateProductionQuality, seriesEpisode, selectSavedSeriesEpisode, validatePublicPublishingHealth } from './production-coordinator.mjs';
 import { renderSavedEpisode, RENDER_PROFILE } from './render-saved-episode.mjs';
 import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -58,7 +58,8 @@ try{
  if(mode==='public'){
   if(!pilotOnly)throw Error('Automatic publication requires the saved-asset authorization mode');
   const health=await api('/api/admin/publishing/health');
-  if(health.pilot_deadline_protection!==true||health.paused!==false||Number(health.authorized_episode??21)!==authorizedEpisode)throw Error('Publishing protection unavailable, paused or episode authorization mismatch; no upload queued');
+  const gate=validatePublicPublishingHealth(health,authorizedEpisode);
+  if(!gate.accepted)throw Error('Publishing safety gate: '+gate.reasons.join(', ')+'; no upload queued');
  }
  if(mode==='budget-audit'||mode==='public'){
   const b=await api('/api/admin/cloudflare-billing');
@@ -251,11 +252,19 @@ try{
  const title=('Part '+next+': '+(rawTitle||'Kenji’s story continues')).slice(0,100);
  const tags=[];let length=0;
  for(const raw of (Array.isArray(script.youtube_tags)?script.youtube_tags:[])){const tag=String(raw).trim().replace(/^#+/,'');if(tag&&!tags.includes(tag)&&tags.length<30&&length+Buffer.byteLength(tag)+1<=480){tags.push(tag);length+=Buffer.byteLength(tag)+1;}}
- jobs=(await api('/api/publishing/jobs')).jobs||[];
- if(mode==='public'&&jobs.length>=100)throw Error('Publishing inventory possibly truncated before upload');
+ const freshJobs=(await api('/api/publishing/jobs')).jobs;
+ if(mode==='public'&&(!Array.isArray(freshJobs)||freshJobs.length>=100))throw Error('Publishing inventory incomplete or possibly truncated before upload');
+ jobs=freshJobs||[];
  if(jobs.some(j=>j.platform==='youtube'&&episode(j.title)===next))throw new Error('Duplicate publishing job detected before upload');
  const previous=jobs.find(j=>j.platform==='youtube'&&j.connection_id===connectionId&&episode(j.title)===next-1&&j.status==='published'&&j.privacy==='public');
  const description=String(script.youtube_description||script.hook||'Kenji protects Neo-Tokyo.').trim()+(previous?.provider_url?'\n\nPrevious episode: '+previous.provider_url:'')+'\n\nSubscribe for the next chapter.';
+ if(mode==='public'){
+  const finalHealth=validatePublicPublishingHealth(await api('/api/admin/publishing/health'),authorizedEpisode);
+  if(!finalHealth.accepted)throw Error('Final publishing safety gate: '+finalHealth.reasons.join(', ')+'; checkpoint retained');
+  const freshConnections=(await api('/api/publishing/connections')).connections;
+  const active=Array.isArray(freshConnections)?freshConnections.filter(c=>c.platform==='youtube'&&c.status==='active'):[];
+  if(active.length!==1||active[0].id!==connectionId)throw Error('YouTube channel changed during rendering; checkpoint retained');
+ }
  if(publishAt&&publishAt.getTime()-Date.now()<120000)throw Error('Publishing window expired before queue request; checkpoint retained');
  const job=(await api('/api/publishing/jobs','POST',{backup_id:backup.id,platform:'youtube',connection_id:connectionId,title,description,hashtags:(Array.isArray(script.hashtags)?script.hashtags:[]).join(' '),tags,privacy:mode,scheduled_at:(publishAt||new Date(Date.now()+90000)).toISOString(),...(mode==='public'?{production_key:'facelesslab:kenji:part:'+authorizedEpisode,project_id:id,publish_deadline_at:new Date(publishAt.getTime()+300000).toISOString()}: {})})).job;
  if(!job?.id)throw new Error('Publish job missing');
