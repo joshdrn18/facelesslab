@@ -749,6 +749,29 @@ async function imageFingerprint(bytes){
 }
 
 const CONTENT_INTELLIGENCE_VERSION="channel-opportunity-v2";
+function editorialStrategy(ideas,momentum,cohortSize){
+ const actions=[];
+ if(cohortSize<3||!ideas.length)actions.push({priority:"high",kind:"collect_evidence",reason:"Insufficient comparable videos.",action:"Collect more own-channel performance data before choosing a winning content direction."});
+ else{
+  const top=ideas[0];
+  if(top.confidence==="moderate")actions.push({priority:"normal",kind:"controlled_experiment",source_video_id:top.source_video_id,reason:"Highest relative opportunity in the observed cohort with adequate engagement and retention evidence.",action:"Test a distinct original concept using the source as a topic signal; vary only one editorial element and compare matched-age outcomes."});
+  else actions.push({priority:"high",kind:"improve_measurement",reason:"The top opportunity has limited evidence.",action:"Review engagement and retention metrics before increasing production of similar topics."});
+ }
+ if(momentum?.change_percent!==null&&Number.isFinite(momentum?.change_percent)&&momentum.change_percent<=-20)actions.push({priority:"high",kind:"diagnose_decline",reason:"Reported recent seven-day views decreased by at least 20% versus the preceding complete week.",action:"Check publishing consistency, reporting delays and retention before changing the editorial mix."});
+ if(ideas.length>1)actions.push({priority:"normal",kind:"diversify",source_video_ids:ideas.slice(0,2).map(i=>i.source_video_id),reason:"Multiple observed content opportunities.",action:"Review distinct concepts and avoid repeating prior scripts; numbered series require approved continuity."});
+ return {profile:"editorial-strategy-v1",review_only:true,actions,limitations:"Descriptive recommendations only. No automatic publishing, budget increase, causal attribution or predicted viral probability."};
+}
+function calendarReadiness(calendar){
+ const slots=Array.isArray(calendar?.slots)?calendar.slots:[];
+ const planned=slots.filter(s=>s.status==="planned").length,proposed=slots.filter(s=>s.status==="proposed").length,empty=slots.filter(s=>s.status==="empty").length;
+ const seriesReview=Array.isArray(calendar?.series_review_required)?calendar.series_review_required.length:0;
+ const actions=[];
+ if(empty)actions.push({kind:"fill_editorial_gaps",count:empty,action:"Review original draft topics for remaining editorial slots."});
+ if(seriesReview)actions.push({kind:"review_series_lineage",count:seriesReview,action:"Confirm approved predecessors before placing series episodes."});
+ if(proposed)actions.push({kind:"review_proposed_slots",count:proposed,action:"Review proposed topics and hooks before reserving calendar slots."});
+ return {profile:"editorial-readiness-v1",total_slots:slots.length,planned,proposed,empty,series_review_required:seriesReview,actions,review_only:true,note:"Editorial slot coverage is not media readiness or publishing capacity."};
+}
+
 function buildContentIntelligence(videos,daily,periodEnd){
  const metric=v=>typeof v==="number"&&Number.isFinite(v)&&v>=0?v:null;
  const unique=new Map();
@@ -798,7 +821,7 @@ function buildContentIntelligence(videos,daily,periodEnd){
    momentum={previous_7d_views:older,recent_7d_views:recent,change_percent:older>0?Number(((recent-older)/older*100).toFixed(1)):null,period_end:periodEnd};
   }
  }
- return {version:CONTENT_INTELLIGENCE_VERSION,source:"own_channel_top_video_cohort",cohort_size:rows.length,median_views:baseline,retention_cohort_size:retentionCohort.length,median_average_view_percentage:retentionBaseline,momentum,ideas,limitations:"Relative heuristic among returned top videos, not a viral probability or external trend. Available signals are reweighted, not imputed. Retention comparisons require three videos with at least 100 engaged views each; loops may exceed 100%. Reporting delays, video age and selection bias may affect ranking."};
+ return {version:CONTENT_INTELLIGENCE_VERSION,source:"own_channel_top_video_cohort",cohort_size:rows.length,median_views:baseline,retention_cohort_size:retentionCohort.length,median_average_view_percentage:retentionBaseline,momentum,ideas,strategy:editorialStrategy(ideas,momentum,rows.length),limitations:"Relative heuristic among returned top videos, not a viral probability or external trend. Available signals are reweighted, not imputed. Retention comparisons require three videos with at least 100 engaged views each; loops may exceed 100%. Reporting delays, video age and selection bias may affect ranking."};
 }
 
 const RESEARCH_DAILY_CAP=5;
@@ -959,6 +982,64 @@ function calendarInput(body,now=new Date()){
  const stamp=Date.parse(date+"T"+String(slot).padStart(2,"0")+":00:00+07:00");
  if(!Number.isFinite(stamp)||new Date(stamp+7*3600000).toISOString().slice(0,10)!==date||stamp<=now.getTime()||stamp>now.getTime()+90*86400000)return null;
  return {date,slot,timezone:"Asia/Jakarta"};
+}
+
+function titleAndSeriesPlan(topic,history){
+ const subject=String(topic||"").replace(/\s+/g," ").trim().slice(0,200);
+ const parse=value=>{
+  const match=String(value||"").match(/\b(?:part|episode|ep)\s*[-:#]?\s*(\d{1,6})\b/i);
+  if(!match)return null;
+  const base=topicKey(String(value).replace(match[0],""));
+  return base?{base,number:Number(match[1])}:null;
+ };
+ const serial=parse(subject);
+ const episodes=new Set();
+ for(const row of (Array.isArray(history)?history:[]).slice(0,200)){
+  const prior=parse(row?.topic||row?.title);
+  if(serial&&prior?.base===serial.base)episodes.add(prior.number);
+ }
+ const sorted=[...episodes].sort((a,b)=>a-b),latest=sorted.at(-1)??null;
+ const warnings=[];
+ if(subject.length>100)warnings.push("TITLE_EXCEEDS_100_CHARACTERS");
+ if(/!{2,}|\?{2,}/.test(subject))warnings.push("EXCESSIVE_PUNCTUATION");
+ if(/\b(?:guaranteed viral|100% guaranteed|must watch|you won't believe)\b/i.test(subject))warnings.push("UNSUPPORTED_PROMISE_OR_GENERIC_CLICKBAIT");
+ if(serial&&latest!==null&&serial.number>latest+1)warnings.push("SERIES_NUMBER_GAP");
+ if(serial&&episodes.has(serial.number))warnings.push("EPISODE_NUMBER_ALREADY_OBSERVED");
+ const clean=subject.replace(/[!?]{2,}/g,m=>m[0]);
+ const candidates=[...new Set([subject,clean])].filter(t=>t.length>0&&t.length<=100);
+ return {profile:"editorial-title-series-v1",title:{original:subject,candidates,warnings,needs_revision:subject.length>100||warnings.includes("UNSUPPORTED_PROMISE_OR_GENERIC_CLICKBAIT"),brief:"Use a specific story event or verified fact, place the main subject early, preserve the supplied episode number, and avoid unsupported promises. Do not invent plot events."},series:serial?{requested_episode:serial.number,observed_episodes:sorted,latest_observed_episode:latest,predecessor_observed:episodes.has(serial.number-1),status:episodes.has(serial.number)?"already_observed":latest===null?"unverified":serial.number===latest+1?"candidate_continuation":serial.number>latest+1?"gap_review":"out_of_order_review",requires_approved_predecessor:true}:null,note:"Observed topic numbers do not prove publication, story lineage or approval. Title suggestions are formatting checks, not predicted click-through rates."};
+}
+function previewEditorialCalendar(items,now=new Date(),days=7){
+ if(!Number.isFinite(now.getTime())||![3,7,14].includes(days))throw Error("Invalid editorial calendar window");
+ const rows=(Array.isArray(items)?items:[]).slice(0,100),taken=new Map();
+ for(const row of rows){
+  if(row?.status!=="planned")continue;
+  const slot=calendarInput({date:row.planned_date,slot:row.planned_slot},now);
+  if(slot)taken.set(slot.date+":"+slot.slot,row);
+ }
+ const today=new Date(now.getTime()+7*3600000).toISOString().slice(0,10);
+ const slots=[];
+ for(let d=0;d<days;d++){
+  const date=new Date(Date.parse(today+"T00:00:00Z")+d*86400000).toISOString().slice(0,10);
+  for(const hour of [12,20]){
+   const slot=calendarInput({date,slot:hour},now);
+   if(slot)slots.push({...slot,existing:taken.get(date+":"+hour)||null});
+  }
+ }
+ const drafts=rows.filter(r=>r?.status==="draft"&&r.id&&r.topic).sort((a,b)=>Number(a.updated_at||0)-Number(b.updated_at||0)||String(a.id).localeCompare(String(b.id)));
+ const seen=new Set(rows.filter(r=>r?.status==="planned").map(r=>topicKey(r.topic)).filter(Boolean)),eligible=[];
+ for(const draft of drafts){
+  const key=topicKey(draft.topic);if(!key||seen.has(key))continue;seen.add(key);
+  // Series episodes need lineage review before assigning a slot.
+  if(/\b(?:part|episode|ep)\s*[-:#]?\s*\d+\b/i.test(draft.topic))continue;
+  eligible.push(draft);
+ }
+ let index=0;
+ const proposals=slots.map(slot=>{
+  const row=slot.existing||eligible[index++];
+  return {date:slot.date,slot:slot.slot,status:slot.existing?"planned":row?"proposed":"empty",item:row?{id:row.id,topic:row.topic,style:row.style}:null};
+ });
+ return {profile:"editorial-calendar-preview-v1",timezone:"Asia/Jakarta",days,slots:proposals,series_review_required:drafts.filter(r=>/\b(?:part|episode|ep)\s*[-:#]?\s*\d+\b/i.test(r.topic)).map(r=>({id:r.id,topic:r.topic})),review_only:true,note:"Proposals use unoccupied editorial slots only. They do not reserve publishing jobs, generate content or modify existing schedules."};
 }
 
 async function commandCenterSnapshot(env,now=Date.now()){
@@ -2327,7 +2408,8 @@ async function handle(request, env) {
     // Editorial planning only: no project creation, AI inference, queue or publish side effects.
     if(path==="/api/content/backlog"&&method==="GET"){
       const rows=await env.DB.prepare("SELECT id,topic,hook,style,status,planned_date,planned_slot,updated_at FROM content_backlog WHERE user_id=? AND status<>'archived' ORDER BY CASE WHEN status='planned' THEN 0 ELSE 1 END,planned_date,planned_slot,updated_at DESC LIMIT 100").bind(user.id).all();
-      return json({ok:true,timezone:"Asia/Jakarta",items:rows.results||[]});
+      const calendar=previewEditorialCalendar(rows.results||[]);
+      return json({ok:true,timezone:"Asia/Jakarta",items:rows.results||[],calendar_preview:calendar,readiness:calendarReadiness(calendar)});
     }
     if(path==="/api/content/backlog"&&method==="POST"){
       const body=await request.json().catch(()=>null),topic=String(body?.topic||"").replace(/\s+/g," ").trim(),style=String(body?.style||"anime");
@@ -2338,13 +2420,14 @@ async function handle(request, env) {
       const originality=inspectTopic(topic,[...(existing.results||[]),...(history.results||[])]);
       const hooks=draftHooks(topic,style);
       const editorial=editorialConcepts(topic,style,[...(existing.results||[]),...(history.results||[])]);
-      if(body?.preview===true)return json({ok:true,originality,hooks,editorial});
+      const title_series=titleAndSeriesPlan(topic,[...(existing.results||[]),...(history.results||[])]);
+      if(body?.preview===true)return json({ok:true,originality,hooks,editorial,title_series});
       if(originality.exact_duplicate&&body?.acknowledge_duplicate!==true)return json({ok:false,error:"Topic already exists in recent history. Review before adding.",originality},409);
       const hook=String(body?.hook||hooks[0]).trim();
       if(!hook||hook.length>500)return json({ok:false,error:"Invalid hook brief."},400);
       const claim=await env.DB.prepare("INSERT INTO content_backlog(id,user_id,topic,topic_key,hook,style) SELECT ?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM content_backlog WHERE user_id=? AND status<>'archived')<100 ON CONFLICT(user_id,topic_key) DO NOTHING").bind(crypto.randomUUID(),user.id,topic,key,hook,style,user.id).run();
       if(Number(claim.meta?.changes||0)!==1)return json({ok:false,error:"Duplicate backlog topic or active backlog limit reached."},409);
-      return json({ok:true,originality,hooks,editorial},201);
+      return json({ok:true,originality,hooks,editorial,title_series},201);
     }
     const editorialMatch=path.match(/^\/api\/content\/backlog\/([a-f0-9-]{36})$/);
     if(editorialMatch&&method==="PATCH"){
@@ -3379,7 +3462,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, editorialConcepts, calendarInput, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot, selectSocialConnection };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, editorialConcepts, calendarInput, titleAndSeriesPlan, previewEditorialCalendar, editorialStrategy, calendarReadiness, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot, selectSocialConnection };
 
 export default {
   async queue(batch, env) {
