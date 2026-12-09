@@ -117,3 +117,62 @@ test('channel summary identifies unassigned records without exposing other users
  assert.deepEqual(d.data.unassigned_schedules,[]);
  }finally{e.db.close();}
 });
+
+test('growth engine uses actual authenticated routes and isolated saved channel evidence without production side effects',async()=>{
+ const e=environment(),originalFetch=globalThis.fetch;
+ let externalCalls=0;
+ globalThis.fetch=async()=>{externalCalls++;throw Error('Unexpected provider request');};
+ try{
+  const A='00000000-0000-4000-8000-000000000001',B='00000000-0000-4000-8000-000000000002',C='00000000-0000-4000-8000-000000000003';
+  const connection=e.db.prepare("INSERT INTO social_connections(id,user_id,platform,platform_user_id,access_token_enc) VALUES (?,?,'youtube',?,'not-a-real-token')");
+  connection.run(A,'u1','channel-a');connection.run(B,'u1','channel-b');connection.run(C,'u2','channel-c');
+  const now=Date.now(),day=86400000,today=Math.floor(now/day)*day,date=t=>new Date(t).toISOString().slice(0,10);
+  const videos=Array.from({length:12},(_,i)=>({video_id:'video'+String(i).padStart(6,'0'),title:'Synthetic episode '+i,engaged_views:200,average_view_percentage:80+i,average_view_duration:28,duration_seconds:i<6?28:46,published_at:new Date(today-(75-Math.floor(i/2))*day+(i%2?13:5)*3600000).toISOString()}));
+  const insert=e.db.prepare("INSERT INTO learning_snapshots(id,user_id,connection_id,range_days,start_date,end_date,report_json,observed_at) VALUES (?,?,?,28,?,?,?,?)");
+  const latest='11111111-1111-4111-8111-111111111111',prior='22222222-2222-4222-8222-222222222222';
+  const report=rows=>JSON.stringify({available:true,eligible_videos:rows.length,median_average_view_percentage:85.5,experiments:[],videos:rows});
+  insert.run(latest,'u1',A,date(today-28*day),date(today-day),report(videos),Math.floor(now/1000));
+  insert.run(prior,'u1',A,date(today-56*day),date(today-29*day),report(videos.map(v=>({...v,average_view_percentage:v.average_view_percentage+10,average_view_duration:32}))),Math.floor(now/1000)-28*86400);
+  insert.run('foreign','u2',C,date(today-28*day),date(today-day),report(videos.map(v=>({...v,average_view_percentage:999}))),Math.floor(now/1000));
+  const path='/api/content/learning',scoped=path+'?connection_id='+A;
+  assert.equal((await e.request(path,'GET',undefined,'')).status,401);
+  assert.equal((await e.request(path)).status,409,'two active channels require explicit selection');
+  assert.equal((await e.request(scoped,'GET',undefined,'u2')).status,409);
+  assert.equal((await e.request(path+'?connection_id='+C)).status,409);
+  const res=await e.request(scoped);assert.equal(res.status,200,JSON.stringify(res.data));
+  const d=res.data;assert.equal(d.snapshots.length,2);assert.ok(d.snapshots.every(s=>s.id===latest||s.id===prior));
+  assert.equal(d.weekly.growth_intelligence.eligible_videos,12);
+  assert.equal(d.weekly.growth_intelligence.trend.median_retention_change_pp,-10);
+  assert.equal(d.history_comparison.watch_guardrail.median_paired_watch_seconds,-4);
+  assert.equal(d.adaptive_strategy.strategy_v3.primary_review.factor,'hook');
+  assert.equal(d.adaptive_strategy.strategy_v3.primary_review.priority,'review');
+  assert.ok(d.adaptive_strategy.strategy_v3.deferred_factors.includes('duration'));
+  assert.ok(d.adaptive_strategy.strategy_v3.deferred_factors.includes('slot'));
+  assert.ok(d.adaptive_strategy.recommendations.every(r=>r.plan.review_only&&!r.plan.reserved&&!r.plan.automatic_winner));
+  const empty=await e.request(path+'?connection_id='+B);
+  assert.equal(empty.status,200);assert.equal(empty.data.snapshots.length,0);assert.equal(empty.data.adaptive_strategy.available,false);
+  const pending='33333333-3333-4333-8333-333333333333';
+  e.db.prepare("INSERT INTO learning_experiments(id,user_id,snapshot_id,proposal_index,proposal_json) VALUES (?,?,?,?,?)").run(pending,'u1',latest,0,'{}');
+  const blocked=await e.request(scoped);assert.equal(blocked.data.adaptive_strategy.next_action,'review_existing_experiments');
+  assert.deepEqual(blocked.data.adaptive_strategy.recommendations,[]);
+  assert.equal(blocked.data.adaptive_strategy.strategy_v3.primary_review,null);
+  const preview=await e.request(path+'/experiment-preview?factor=slot&connection_id='+A);
+  assert.equal(preview.status,200);assert.equal(preview.data.plan.assignments.length,6);
+  const anchor=today-70*day,observations=preview.data.plan.assignments.map((a,i)=>{
+   const t=anchor+(a.day-1)*day;
+   return {...a,video_id:'evalv'+String(i).padStart(6,'0'),published_at:new Date(t+(Number(a.slot)-7)*3600000).toISOString(),publication_reporting_date:date(t),start_date:date(t+day),end_date:date(t+7*day),engaged_views:150,average_view_percentage:a.variant==='A'?80:90,average_view_duration:a.variant==='A'?32:28};
+  });
+  const evaluate=path+'/experiment-evaluate?connection_id='+A,input={factor:'slot',anchor_date:date(anchor),observations};
+  assert.equal((await e.request(evaluate,'POST',input,'')).status,401);
+  assert.equal((await e.request(evaluate,'POST',input,'u2')).status,409);
+  const evaluation=await e.request(evaluate,'POST',input);assert.equal(evaluation.status,200,JSON.stringify(evaluation.data));
+  assert.equal(evaluation.data.evaluation.available,true);assert.equal(evaluation.data.evaluation.pattern,'tradeoff');
+  assert.equal(evaluation.data.evaluation.source,'manual_observations_unverified');
+  assert.equal(evaluation.data.evaluation.automatic_changes,false);
+  assert.equal((await e.request(evaluate,'POST',{...input,observations:observations.slice(1)})).data.evaluation.available,false);
+  assert.equal(externalCalls,0);
+  for(const [table,count] of [['learning_snapshots',3],['learning_experiments',1],['publish_jobs',0],['projects',0],['generations',0]]){
+   assert.equal(e.db.prepare('SELECT COUNT(*) AS n FROM '+table).get().n,count);
+  }
+ }finally{globalThis.fetch=originalFetch;e.db.close();}
+});
