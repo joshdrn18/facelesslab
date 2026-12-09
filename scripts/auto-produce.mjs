@@ -1,3 +1,4 @@
+import { inspectSavedAssets } from './production-coordinator.mjs';
 import { renderSavedEpisode, RENDER_PROFILE } from './render-saved-episode.mjs';
 import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -32,16 +33,6 @@ async function api(path,method='GET',body){
  return data;
 }
 const episode=t=>Number(String(t||'').match(/\bPart\s+(\d+)\b/i)?.[1]||0);
-function inspectSavedAssets(script,voice,visuals,subtitles){
- const scenes=Array.isArray(script?.scenes)?script.scenes:[];
- const sceneIds=scenes.map(scene=>Number(scene.scene));
- const readyIds=new Set((Array.isArray(visuals?.visuals)?visuals.visuals:[]).filter(v=>v?.generation_id&&Number(v.bytes)>0).map(v=>Number(v.scene_number)));
- const missingScenes=sceneIds.filter(id=>!readyIds.has(id));
- const scriptReady=Boolean(script&&scenes.length&&sceneIds.every(id=>Number.isInteger(id)&&id>0)&&new Set(sceneIds).size===sceneIds.length);
- const voiceReady=Boolean(voice?.voice?.generation_id&&Number(voice.voice.bytes)>0);
- const subtitleReady=Array.isArray(subtitles?.subtitles?.cues)&&subtitles.subtitles.cues.length>0;
- return {scriptReady,voiceReady,sceneCount:scenes.length,missingScenes,subtitleReady,ready:scriptReady&&voiceReady&&missingScenes.length===0&&subtitleReady};
-}
 function checkpointIdentity(projectId, scriptState, voice, visuals, subtitles) {
  const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
  const sceneNumbers=new Set((scriptState.script?.scenes||[]).map(s=>Number(s.scene)));
@@ -138,14 +129,13 @@ try{
  const id=project.id;
  console.log('Continuing existing series: Part '+next);
  let scriptState=await api('/api/projects/'+id+'/script');
- if(reuseOnly&&!scriptState.script)throw new Error('Saved script missing; no inference allowed during pilot');
- if(!scriptState.script&&!['queued','processing'].includes(scriptState.status))await api('/api/projects/'+id+'/generate-script','POST',{});
+ if(!reuseOnly&&!scriptState.script&&!['queued','processing'].includes(scriptState.status))await api('/api/projects/'+id+'/generate-script','POST',{});
  let checkpointTitle=null,recoveredBackup=null,savedAssets=null;
  if(reuseOnly){
   const [voice,visuals,subtitles]=await Promise.all(['voice','visuals','subtitles'].map(stage=>api('/api/projects/'+id+'/'+stage)));
-  const checkpoint=inspectSavedAssets(scriptState.script,voice,visuals,subtitles);
+  const checkpoint=inspectSavedAssets(scriptState,voice,visuals,subtitles);
   console.log('Saved asset checkpoint: '+JSON.stringify(checkpoint));
-  if(!checkpoint.ready)throw new Error('Saved asset checkpoint incomplete; no generation or render started. Inspect missing stages in the checkpoint.');
+  if(!checkpoint.ready)throw new Error('Saved asset checkpoint blocked: '+checkpoint.blockers.map(b=>b.department+':'+b.status).join(', ')+'; no generation or render started.');
   savedAssets={scriptState,voice,visuals,subtitles};
   if(mode==='public'){
    checkpointTitle='FL-CP-'+RENDER_PROFILE+'-'+id+'-'+createHash('sha256').update(checkpointIdentity(id,scriptState,voice,visuals,subtitles)).digest('hex');
