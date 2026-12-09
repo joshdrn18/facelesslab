@@ -1236,6 +1236,35 @@ function learningHistoryComparison(rows,now=Date.now()){
  return {profile:"learning-history-v2",available:true,review_only:true,earlier:{start_date:earlier.start_date,end_date:earlier.end_date},latest:{start_date:latest.start_date,end_date:latest.end_date},shared_videos:videos.length,median_paired_delta_percentage_points:delta,direction:delta>=5?"higher":delta<=-5?"lower":"within_review_band",videos,limitations:"Descriptive comparison of shared videos over non-overlapping 28-day windows. Audience mix, video age, reporting delay and top-video selection may differ. Not a causal experiment, first-seconds retention measure, or automatic strategy change."};
 }
 
+// A deterministic strategy recommendation from persisted, fresh channel evidence.
+// No external calls, AI inference, automatic experiment assignment, or strategy mutation.
+function adaptiveLearningStrategy(rows,experiments=[],now=Date.now()){
+ const result={profile:"adaptive-learning-strategy-v2",review_only:true,automatic_changes:false,available:false,recommendations:[],next_action:"collect_evidence"};
+ if(!Array.isArray(rows)||!Number.isFinite(now))return {...result,reason:"Invalid learning input."};
+ const validDate=d=>{const t=Date.parse(String(d)+"T00:00:00Z");return Number.isFinite(t)&&new Date(t).toISOString().slice(0,10)===d?t:NaN;};
+ const latest=rows.filter(r=>Number(r.range_days)===28&&Number.isFinite(Number(r.observed_at))&&Number(r.observed_at)*1000<=now&&Number(r.observed_at)*1000>=now-7*86400000&&Number.isFinite(validDate(r.start_date))&&validDate(r.end_date)-validDate(r.start_date)===27*86400000&&Number(r.observed_at)*1000>=validDate(r.end_date)+86400000).sort((a,b)=>Number(b.observed_at)-Number(a.observed_at))[0];
+ if(!latest)return {...result,reason:"No fresh complete-window snapshot."};
+ let report;try{report=JSON.parse(latest.report_json);}catch{return {...result,reason:"Saved report unavailable or invalid."};}
+ if(report?.available!==true||!Array.isArray(report.videos))return {...result,reason:"Saved report lacks eligible video evidence."};
+ // Recompute eligibility instead of trusting summary fields or duplicated counts.
+ const feedback=performanceFeedback(report.videos);
+ if(!feedback.available)return {...result,reason:feedback.reason};
+ const history=learningHistoryComparison(rows,now),duration=durationLearning(report.videos),slot=publishingTimeLearning(report.videos,latest.start_date,latest.end_date);
+ const pending=(Array.isArray(experiments)?experiments:[]).filter(e=>e?.status==="planned");
+ const recommendations=[];
+ if(history.available&&history.direction==="lower")recommendations.push({factor:"hook",priority:"review",reason:"Matched historical watch percentage declined; inspect openings and pacing before proposing a change.",evidence:{shared_videos:history.shared_videos,median_paired_delta_pp:history.median_paired_delta_percentage_points},plan:previewControlledExperiment("hook")});
+ if(duration.available)recommendations.push({factor:"duration",priority:"experiment",reason:"Multiple duration groups meet minimum evidence requirements; test a duration hypothesis, not an observational winner.",evidence:{eligible_videos:duration.eligible_videos,groups:duration.groups},plan:previewControlledExperiment("duration")});
+ if(slot.available)recommendations.push({factor:"slot",priority:"experiment",reason:"Matched publication-slot observations support a controlled timing test, not a schedule change.",evidence:{matched_pairs:slot.matched_pairs,median_delta_pp:slot.median_evening_minus_noon_retention_pp},plan:previewControlledExperiment("slot")});
+ if(!recommendations.some(r=>r.factor==="hook")&&feedback.experiments.length)recommendations.push({factor:"hook",priority:"experiment",reason:"Observed retention spread supports reviewing one opening-style hypothesis.",evidence:{eligible_videos:feedback.eligible_videos,median_view_percentage:feedback.median_average_view_percentage},plan:previewControlledExperiment("hook")});
+ return {...result,available:true,snapshot_id:latest.id??null,observed_at:Number(latest.observed_at),window:{start_date:latest.start_date,end_date:latest.end_date},pending_experiments:pending.length,recommendations:pending.length?[]:recommendations,next_action:pending.length?"review_existing_experiments":recommendations.length?"review_proposed_experiment":"maintain_current_strategy",limitations:"Recommendations are deterministic hypotheses from observational data, not validated causal effects. No script settings, production schedules or uploads are changed. Existing planned experiments take priority."};
+}
+// Weekly due status only: no automatic provider polling unless separately enabled.
+function learningCycleStatus(rows,now=Date.now()){
+ const latest=(Array.isArray(rows)?rows:[]).filter(r=>Number(r.range_days)===28&&Number.isFinite(Number(r.observed_at))&&Number(r.observed_at)>0&&Number(r.observed_at)*1000<=now).sort((a,b)=>Number(b.observed_at)-Number(a.observed_at))[0];
+ const next=latest?Number(latest.observed_at)*1000+7*86400000:null;
+ return {profile:"learning-cycle-v2",collection_mode:"manual",automatic_collection_enabled:false,due:next===null||now>=next,last_observed_at:latest?Number(latest.observed_at):null,next_review_at:next===null?null:new Date(next).toISOString(),interval_days:7,review_only:true};
+}
+
 async function saveLearningSnapshot(env,{userId,connectionId,days,startDate,endDate,report,now=Date.now()}){
  if(report?.available!==true)return null;
  const id=crypto.randomUUID(),observedAt=Math.floor(now/1000);
@@ -2659,7 +2688,7 @@ async function handle(request, env) {
       const rows=await env.DB.prepare("SELECT id,range_days,start_date,end_date,report_json,observed_at FROM learning_snapshots WHERE user_id=? AND connection_id=? ORDER BY observed_at DESC LIMIT 60").bind(user.id,connection.id).all();
       const snapshots=(rows.results||[]).map(r=>({id:r.id,range_days:r.range_days,start_date:r.start_date,end_date:r.end_date,observed_at:r.observed_at,report:JSON.parse(r.report_json)}));
       const experiments=await env.DB.prepare("SELECT e.id,e.snapshot_id,e.proposal_index,e.proposal_json,e.status,e.review_note,e.updated_at FROM learning_experiments e JOIN learning_snapshots s ON s.id=e.snapshot_id WHERE e.user_id=? AND s.user_id=? AND s.connection_id=? AND e.status<>'archived' ORDER BY e.updated_at DESC LIMIT 100").bind(user.id,user.id,connection.id).all();
-      return json({ok:true,snapshots,weekly:learningWeeklyReport(rows.results||[]),history_comparison:learningHistoryComparison(rows.results||[]),experiments:(experiments.results||[]).map(e=>({id:e.id,snapshot_id:e.snapshot_id,proposal_index:e.proposal_index,proposal:JSON.parse(e.proposal_json),status:e.status,review_note:e.review_note,updated_at:e.updated_at}))});
+      return json({ok:true,snapshots,weekly:learningWeeklyReport(rows.results||[]),history_comparison:learningHistoryComparison(rows.results||[]),adaptive_strategy:adaptiveLearningStrategy(rows.results||[],experiments.results||[]),learning_cycle:learningCycleStatus(rows.results||[]),experiments:(experiments.results||[]).map(e=>({id:e.id,snapshot_id:e.snapshot_id,proposal_index:e.proposal_index,proposal:JSON.parse(e.proposal_json),status:e.status,review_note:e.review_note,updated_at:e.updated_at}))});
     }
     if(path==="/api/content/learning/experiment-preview"&&method==="GET"){
       const selected=await selectSocialConnection(env,user.id,"youtube",url.searchParams.get("connection_id"));
@@ -3696,7 +3725,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, textBudgetPreflight, textFailureDisposition, claimScriptGeneration, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, editorialConcepts, calendarInput, titleAndSeriesPlan, previewEditorialCalendar, editorialStrategy, calendarReadiness, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, authorizedSeriesEpisode, verifySeriesContinuation, pilotDeadlineExpired, expireProtectedQueuedJobs, dailyProductionReport, commandCenterSnapshot, performanceFeedback, youtubeDurationSeconds, durationLearning, inspectAudienceRetention, publishingTimeLearning, previewControlledExperiment, learningWeeklyReport, learningHistoryComparison, saveLearningSnapshot, selectSocialConnection };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, textBudgetPreflight, textFailureDisposition, claimScriptGeneration, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, editorialConcepts, calendarInput, titleAndSeriesPlan, previewEditorialCalendar, editorialStrategy, calendarReadiness, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, authorizedSeriesEpisode, verifySeriesContinuation, pilotDeadlineExpired, expireProtectedQueuedJobs, dailyProductionReport, commandCenterSnapshot, performanceFeedback, youtubeDurationSeconds, durationLearning, inspectAudienceRetention, publishingTimeLearning, previewControlledExperiment, learningWeeklyReport, learningHistoryComparison, adaptiveLearningStrategy, learningCycleStatus, saveLearningSnapshot, selectSocialConnection };
 
 export default {
   async queue(batch, env) {
