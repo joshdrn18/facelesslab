@@ -3554,6 +3554,14 @@ async function handle(request, env) {
         .bind(id,user.id,title,parent.topic||rootTitle,parent.duration_seconds||45,parent.style||"storytelling",parentId,episodeNumber,JSON.stringify(continuity)).run();
       return json({ok:true,project:{id,title,topic:parent.topic,status:"draft",aspect_ratio:"9:16",language:"en",duration_seconds:parent.duration_seconds||45,style:parent.style,parent_project_id:parentId,episode_number:episodeNumber},continuation:{episode_number:episodeNumber,visual_reference_available:Boolean(endingVisual?.object_key),reference_scene_number:endingVisualSceneNumber}},201);
     }
+    const pipelineMatch=path.match(/^\/api\/projects\/([a-f0-9-]{36})\/pipeline$/i);
+    if(pipelineMatch&&method==="GET"){
+      const project=await env.DB.prepare("SELECT id,title,status,updated_at FROM projects WHERE id=? AND user_id=?").bind(pipelineMatch[1],user.id).first();
+      if(!project)return json({ok:false,error:"Project not found."},404);
+      const result=await env.DB.prepare("SELECT stage,status,COUNT(*) AS count,MAX(updated_at) AS updated_at FROM generations WHERE project_id=? AND user_id=? AND stage IN ('script','voice','visuals','subtitles') GROUP BY stage,status").bind(project.id,user.id).all();
+      if(!Array.isArray(result.results))return json({ok:false,error:"Pipeline records unavailable."},503);
+      return json({ok:true,profile:"project-pipeline-v2",project,records:result.results,checked_at:new Date().toISOString(),note:"Stored generation attempts; completed counts may include earlier versions. Not current asset readiness, render progress or publication confirmation."});
+    }
     if (path === "/api/projects" && method === "GET") {
       const result = await env.DB.prepare(
         "SELECT id, title, topic, status, aspect_ratio, language, duration_seconds, style, parent_project_id, episode_number, created_at, updated_at FROM projects WHERE user_id = ? ORDER BY created_at DESC LIMIT 100"

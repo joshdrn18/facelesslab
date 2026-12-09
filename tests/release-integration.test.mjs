@@ -68,3 +68,23 @@ test('all inline browser scripts parse without executing external calls',()=>{
  assert.ok(scripts.length);
  for(const [i,m] of scripts.entries())new Script(m[2],{filename:'inline-script-'+i+'.js'});
 });
+
+test('pipeline API is read only, authenticated, owner-scoped and aggregates generation attempts',async()=>{
+ const e=environment();try{
+ const p1='11111111-1111-4111-8111-111111111111',p2='22222222-2222-4222-8222-222222222222';
+ const insert=e.db.prepare("INSERT INTO projects(id,user_id,title) VALUES (?,?,?)");
+ insert.run(p1,'u1','Owned project');insert.run(p2,'u2','Other project');
+ const generation=e.db.prepare("INSERT INTO generations(id,project_id,user_id,stage,status) VALUES (?,?,?,?,?)");
+ generation.run('g1',p1,'u1','voice','completed');generation.run('g2',p1,'u1','voice','completed');generation.run('g3',p1,'u1','voice','failed');generation.run('g4',p2,'u2','voice','completed');generation.run('g5',p1,'u2','voice','completed');
+ const path='/api/projects/'+p1+'/pipeline';
+ assert.equal((await e.request(path,'GET',undefined,'')).status,401);
+ assert.equal((await e.request(path,'GET',undefined,'u2')).status,404);
+ const own=await e.request(path);assert.equal(own.status,200,JSON.stringify(own.data));
+ assert.equal(own.data.profile,'project-pipeline-v2');assert.equal(own.data.project.id,p1);
+ assert.equal(own.data.records.find(x=>x.stage==='voice'&&x.status==='completed').count,2);
+ assert.equal(own.data.records.find(x=>x.stage==='voice'&&x.status==='failed').count,1);
+ assert.match(own.data.note,/Not current asset readiness/);
+ assert.equal((await e.request(path,'POST',{})).status,404);
+ assert.equal(e.db.prepare('SELECT COUNT(*) AS n FROM generations').get().n,5);
+ }finally{e.db.close();}
+});
