@@ -30,3 +30,5 @@ jobs:
           FACELESSLAB_PILOT_ONLY: 'true'
           FACELESSLAB_BUFFER_DRAFT_EPISODE: '25'
         run: node scripts/auto-produce.mjs
+
+# Explicit buffer draft verification: Part 25 only, no inference or publication.
