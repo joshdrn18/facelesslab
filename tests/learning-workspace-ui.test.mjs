@@ -98,3 +98,25 @@ test('recovery UI never recommends re-upload and channel counts preserve unknown
  assert.equal(ctx.flChannelCounts([{status:'published',count:2}]),'published 2');
  for(const id of ['flRecoveryTitle','flRecoveryRefresh','flRecoveryNotice','flRecoveryItems','flChannelRefresh','flChannelNotice'])assert.equal([...html.matchAll(new RegExp('id="'+id+'"','g'))].length,1);
 });
+
+test('private cloud preview links are strict, consumed only after login, and never expose a public media URL',()=>{
+ const start=script.indexOf('function parseFlCloudPreviewRoute('),end=script.indexOf('window.addEventListener("hashchange"',start);
+ assert.ok(start>=0&&end>start);
+ const id='64279ff7-5e8d-47ee-bacd-bb534ac1fe11',hash='#library/preview/'+id,calls=[],location={hash};
+ const ctx=vm.createContext({location,currentUser:null,token:'',navigateTo:(view,replace)=>{calls.push(['navigate',view,replace]);location.hash='#'+view;},previewFlMedia:(id,cloud)=>calls.push(['preview',id,cloud])});
+ vm.runInContext(script.slice(start,end),ctx);
+ assert.equal(ctx.parseFlCloudPreviewRoute(hash),id);
+ for(const value of ['#library/preview/../../secret','#library/preview/'+id+'?token=x','#library/preview/'+'-'.repeat(36),'#library','https://example.test',null])assert.equal(ctx.parseFlCloudPreviewRoute(value),null);
+ assert.equal(ctx.openFlCloudPreviewRoute(),false);
+ assert.equal(location.hash,hash);
+ assert.deepEqual(calls,[]);
+ ctx.currentUser={role:'user'};
+ assert.equal(ctx.openFlCloudPreviewRoute(),false);
+ ctx.token='session';
+ assert.equal(ctx.openFlCloudPreviewRoute(),true);
+ assert.deepEqual(calls,[['navigate','library',true],['preview',id,true]]);
+ assert.equal(ctx.openFlCloudPreviewRoute(),false);
+ assert.ok(html.includes('id="flMediaReviewGuide"'));
+ assert.ok(!/<video[^>]+id="flMediaVideo"[^>]*autoplay/i.test(html));
+ assert.ok(script.includes('if(!openFlCloudPreviewRoute())navigateTo("overview",false)'));
+});
