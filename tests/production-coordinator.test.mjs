@@ -206,3 +206,24 @@ test('queue usage only accepts an explicit current-day metric or a complete wide
  assert.equal(inspectQueueUsageEvidence({...audit,queues_lookback:{...wider,...metric(8000)}},now).value,8000);
  for(const patch of [{queues_daily:{success:false}},{queues_daily:metric(-1)},{queues_lookback:null},{queues_lookback:{...wider,rows:[]}},{queues_lookback:{...wider,scope:'single_queue'}},{queues_lookback:{...wider,period_from:'2026-12-05T00:00:00.000Z'}},{queues_lookback:{...wider,period_to:'2026-12-10T04:59:00.000Z'}},{checked_at:'2026-12-10T04:00:00.000Z'}])assert.equal(inspectQueueUsageEvidence({...audit,...patch},now).value,null);
 });
+
+test('private preview is pinned to Part 24, saved assets, budget and no publishing',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const source=await readFile(new URL('../scripts/auto-produce.mjs',import.meta.url),'utf8');
+ assert.ok(source.includes("if(previewOnly&&(!pilotOnly||process.env.FACELESSLAB_PREVIEW_EPISODE!=='24'))"));
+ assert.ok(source.includes("const reuseOnly=previewOnly||"));
+ assert.ok(source.includes("Private preview blocks API mutation"));
+ assert.ok(source.includes("if(previewOnly&&next!==24)"));
+ const render=source.indexOf("workdir=await mkdtemp(");
+ const preflight=source.lastIndexOf("if(previewOnly)await runResourcePreflight();",render);
+ const backup=source.indexOf("const backupResponse=await fetch(");
+ const finalBudget=source.lastIndexOf("if(previewOnly)await runResourcePreflight();",backup);
+ const preview=source.indexOf("Authenticated private preview ready:");
+ const queue=source.indexOf("api('/api/publishing/jobs','POST'");
+ assert.ok(preflight>=0&&preflight<render&&render<finalBudget&&finalBudget<backup&&backup<preview&&preview<queue);
+ const workflow=await readFile(new URL('../.github/workflows/private-preview.yml',import.meta.url),'utf8');
+ assert.ok(workflow.includes('FACELESSLAB_MODE: preview-only'));
+ assert.ok(workflow.includes("FACELESSLAB_PREVIEW_EPISODE: '24'"));
+ assert.ok(!workflow.includes('upload-artifact'));
+ assert.ok(workflow.includes('group: facelesslab-auto-production'));
+});

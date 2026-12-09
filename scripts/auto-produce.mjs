@@ -10,11 +10,13 @@ import { inspectMedia } from './media-quality-inspector.mjs';
 const BASE='https://facelesslab-api.joshdrn18.workers.dev', SITE='https://facelesslab.pages.dev/';
 const email=process.env.FACELESSLAB_EMAIL,password=process.env.FACELESSLAB_PASSWORD;
 const mode=process.env.FACELESSLAB_MODE||'private';
-if(!email||!password||!['public','private','render-only','budget-audit'].includes(mode))throw new Error('Missing or invalid configuration');
+if(!email||!password||!['public','private','render-only','budget-audit','preview-only'].includes(mode))throw new Error('Missing or invalid configuration');
 const anchor='1e64e2f0-7d59-41b4-999b-1d992da26b0a';
 const pilotOnly=process.env.FACELESSLAB_PILOT_ONLY==='true';
 const authorizedEpisode=resolveRunnerAuthorization(process.env);
-const reuseOnly=mode==='render-only'||(mode==='public'&&pilotOnly);
+const previewOnly=mode==='preview-only';
+if(previewOnly&&(!pilotOnly||process.env.FACELESSLAB_PREVIEW_EPISODE!=='24'))throw Error('Private preview requires the explicit saved Part 24 target');
+const reuseOnly=previewOnly||mode==='render-only'||(mode==='public'&&pilotOnly);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const slot=process.env.FACELESSLAB_PUBLISH_SLOT||'';
 let publishAt=null;
@@ -29,6 +31,7 @@ if(mode==='public'){
 }
 let token,browser,workdir,returnAudit=false;
 async function api(path,method='GET',body){
+ if(previewOnly&&method!=='GET'&&!(method==='POST'&&['/api/auth/login','/api/auth/logout'].includes(path)))throw Error('Private preview blocks API mutation');
  const res=await fetch(BASE+path,{method,headers:{'content-type':'application/json',...(token?{authorization:'Bearer '+token}:{})},...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(30000)});
  const data=await res.json().catch(()=>({}));
  if(!res.ok)throw new Error('API '+path.split('/').slice(0,4).join('/')+' HTTP '+res.status);
@@ -82,8 +85,8 @@ async function runResourcePreflight(){
   const headroomSafe=Object.entries(limits).every(([key,max])=>Number.isFinite(metrics[key])&&metrics[key]<max)&&metrics.r2InfrequentBytes===0;
   const evidence=inspectResourceEvidence(b,resourceAudit);
   console.log('Production resource preflight: '+JSON.stringify({metrics,limits,metricErrors,planSafe,headroomSafe,evidence,queueEvidence,checkedAt:resourceAudit.checked_at||null}));
-  if(mode==='public'&&(!planSafe||!headroomSafe||!evidence.accepted||resourceAudit.ok!==true))throw Error('Production resource audit incomplete or safety buffer reached; no production started');
-  if(mode==='public'&&(!summary.billingAvailable||!summary.aiAnalyticsAvailable||!Number.isSafeInteger(summary.billingRecords)||summary.billingRecords<=0||summary.billedCost!==0||!Number.isFinite(summary.neurons)||summary.neurons<0||summary.neurons>=6000))throw new Error('Budget data unavailable or safety threshold reached; production blocked');
+  if((mode==='public'||previewOnly)&&(!planSafe||!headroomSafe||!evidence.accepted||resourceAudit.ok!==true))throw Error('Production resource audit incomplete or safety buffer reached; no production started');
+  if((mode==='public'||previewOnly)&&(!summary.billingAvailable||!summary.aiAnalyticsAvailable||!Number.isSafeInteger(summary.billingRecords)||summary.billingRecords<=0||summary.billedCost!==0||!Number.isFinite(summary.neurons)||summary.neurons<0||summary.neurons>=6000))throw new Error('Budget data unavailable or safety threshold reached; production blocked');
  }
 try{
  token=(await api('/api/auth/login','POST',{email,password})).token;
@@ -102,7 +105,7 @@ try{
  const connectionId=activeYouTube[0].id;
  if(!connectionId)throw Error('YouTube connection identity unavailable');
  const initialJobs=(await api('/api/publishing/jobs')).jobs;
- if(mode==='public'&&(!Array.isArray(initialJobs)||initialJobs.length>=100))throw Error('Publishing inventory incomplete or possibly truncated');
+ if((mode==='public'||previewOnly)&&(!Array.isArray(initialJobs)||initialJobs.length>=100))throw Error('Publishing inventory incomplete or possibly truncated');
  let jobs=initialJobs||[];
  const publicParts=jobs.filter(j=>j.platform==='youtube'&&j.connection_id===connectionId&&j.privacy==='public'&&j.status==='published'&&j.provider_post_id&&seriesEpisode(j.title)>=20);
  const latest=Math.max(...publicParts.map(j=>seriesEpisode(j.title)),20);
@@ -110,13 +113,14 @@ try{
  if(!slotGate.accepted){console.log('::notice::Publishing slot blocked: '+slotGate.reasons.join(', '));}
  else{
  const next=mode==='public'?authorizedEpisode:latest+1;
+ if(previewOnly&&next!==24)throw Error('Part 24 is not the exact next saved episode; preview blocked');
  if(mode==='public'&&latest+1!==authorizedEpisode)throw Error('Next episode does not match explicit authorization; no upload queued');
  const existingJobs=jobs.filter(j=>j.platform==='youtube'&&episode(j.title)===next);
  if(existingJobs.some(j=>['queued','uploading','processing','draft','failed'].includes(j.status))){throw new Error('Existing next-episode publishing job requires inspection; no duplicate will be made');}
  if(existingJobs.some(j=>j.status==='published')){throw new Error('Episode already uploaded with different visibility; inspect before publishing');}
  const projectData=await api('/api/projects');
  const projects=projectData.projects||[];
- const selectedPublic=mode==='public'?selectSavedSeriesEpisode(projectData.projects,jobs,connectionId,anchor,authorizedEpisode):null;
+ const selectedPublic=mode==='public'||previewOnly?selectSavedSeriesEpisode(projectData.projects,jobs,connectionId,anchor,next):null;
  let parent=projects.find(p=>p.id===anchor);
  if(!parent)throw new Error('Part 20 source project not found');
  for(let n=21;n<=latest;n++){
@@ -140,7 +144,7 @@ try{
   console.log('Saved asset checkpoint: '+JSON.stringify(checkpoint));
   if(!checkpoint.ready)throw new Error('Saved asset checkpoint blocked: '+checkpoint.blockers.map(b=>b.department+':'+b.status).join(', ')+'; no generation or render started.');
   savedAssets={scriptState,voice,visuals,subtitles};
-  if(mode==='public'){
+  if(mode==='public'||previewOnly){
    checkpointTitle='FL-CP-'+RENDER_PROFILE+'-'+id+'-'+createHash('sha256').update(checkpointIdentity(id,scriptState,voice,visuals,subtitles)).digest('hex');
    recoveredBackup=findCheckpoint(await api('/api/video-backups'),checkpointTitle);
   }
@@ -151,6 +155,7 @@ try{
   const remaining=publishingWindow({slot,minimumMinutes:2});
   if(!remaining.eligible||remaining.target!==publishAt.toISOString())throw Error('Publishing window expired during resource preflight; no render or backup started');
  }
+ if(previewOnly)await runResourcePreflight();
  workdir=await mkdtemp(join(tmpdir(),'facelesslab-'));
  const file=join(workdir,'episode.mp4');
  let nativeQuality=null;
@@ -228,6 +233,7 @@ try{
   if(!recoveredBackup&&findCheckpoint(await api('/api/video-backups'),checkpointTitle))throw Error('Matching checkpoint appeared during rendering; inspect and recover next run instead of writing another');
  }
  if(!backup){
+  if(previewOnly)await runResourcePreflight();
   if(!checkpointTitle&&publishAt&&publishAt.getTime()-Date.now()<120000)throw new Error('Render finished too late for requested slot; no upload queued');
   const data=await readFile(file);
   const scriptForBackup=(await api('/api/projects/'+id+'/script')).script;
@@ -237,7 +243,10 @@ try{
   if(!backup?.id||Number(backup.size)!==data.length)throw new Error('R2 backup missing or size mismatch');
   if(checkpointTitle)console.log('Durable render checkpoint saved.');
  }
- if(publishAt&&publishAt.getTime()-Date.now()<120000){
+ if(previewOnly){
+  validateCheckpointPresence(findCheckpoint(await api('/api/video-backups'),checkpointTitle),backup,{title:checkpointTitle,size:Number(result.format.size),duration});
+  console.log('Authenticated private preview ready: '+JSON.stringify({episode:next,backup_id:backup.id,size:Number(result.format.size),duration,reused:Boolean(recoveredBackup),noInference:true,noPublishing:true}));
+ }else if(publishAt&&publishAt.getTime()-Date.now()<120000){
   console.log('::notice::Publishing window missed after media verification. Checkpoint retained; no upload queued.');
   returnAudit=true;
  }else{
