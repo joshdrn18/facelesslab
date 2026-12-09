@@ -1,4 +1,4 @@
-import { inspectSavedAssets, validateProductionQuality } from './production-coordinator.mjs';
+import { inspectSavedAssets, validateProductionQuality, seriesEpisode, selectSavedSeriesEpisode } from './production-coordinator.mjs';
 import { renderSavedEpisode, RENDER_PROFILE } from './render-saved-episode.mjs';
 import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -55,7 +55,7 @@ try{
  token=(await api('/api/auth/login','POST',{email,password})).token;
  if(!token)throw new Error('Login failed');
  if(mode==='public'){
-  if(!pilotOnly)throw Error('Only the explicitly authorized Part 21 pilot may publish automatically');
+  if(!pilotOnly)throw Error('Automatic publication requires the saved-asset authorization mode');
   const health=await api('/api/admin/publishing/health');
   if(health.pilot_deadline_protection!==true||health.paused!==false||Number(health.authorized_episode??21)!==authorizedEpisode)throw Error('Publishing protection unavailable, paused or episode authorization mismatch; no upload queued');
  }
@@ -103,19 +103,21 @@ try{
  const connectionId=activeYouTube[0].id;
  if(!connectionId)throw Error('YouTube connection identity unavailable');
  let jobs=(await api('/api/publishing/jobs')).jobs||[];
- const publicParts=jobs.filter(j=>j.platform==='youtube'&&j.privacy==='public'&&j.status==='published'&&episode(j.title)>=20);
- const latest=Math.max(...publicParts.map(j=>episode(j.title)),20);
+ if(mode==='public'&&(!Array.isArray(jobs)||jobs.length>=100))throw Error('Publishing inventory incomplete or possibly truncated');
+ const publicParts=jobs.filter(j=>j.platform==='youtube'&&j.connection_id===connectionId&&j.privacy==='public'&&j.status==='published'&&j.provider_post_id&&seriesEpisode(j.title)>=20);
+ const latest=Math.max(...publicParts.map(j=>seriesEpisode(j.title)),20);
  const localDay=t=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jakarta',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(t));
  const todaysJobs=jobs.filter(j=>j.platform==='youtube'&&episode(j.title)>20&&localDay(Number(j.scheduled_at||j.created_at)*1000)===localDay(Date.now()));
  if(mode==='public'&&(todaysJobs.length>=2||todaysJobs.some(j=>Math.abs(Number(j.scheduled_at)*1000-publishAt.getTime())<60000))){console.log('Daily two-episode cap or publishing slot already used');}
  else{
- const next=latest+1;
- if(mode==='public'&&pilotOnly&&next!==authorizedEpisode)throw Error('Next episode does not match explicit authorization; no upload queued');
+ const next=mode==='public'?authorizedEpisode:latest+1;
+ if(mode==='public'&&latest+1!==authorizedEpisode)throw Error('Next episode does not match explicit authorization; no upload queued');
  const existingJobs=jobs.filter(j=>j.platform==='youtube'&&episode(j.title)===next);
  if(existingJobs.some(j=>['queued','uploading','processing','draft','failed'].includes(j.status))){throw new Error('Existing next-episode publishing job requires inspection; no duplicate will be made');}
  if(existingJobs.some(j=>j.status==='published')){throw new Error('Episode already uploaded with different visibility; inspect before publishing');}
  const projectData=await api('/api/projects');
  const projects=projectData.projects||[];
+ const selectedPublic=mode==='public'?selectSavedSeriesEpisode(projectData.projects,jobs,connectionId,anchor,authorizedEpisode):null;
  let parent=projects.find(p=>p.id===anchor);
  if(!parent)throw new Error('Part 20 source project not found');
  for(let n=21;n<=latest;n++){
@@ -126,7 +128,7 @@ try{
  let children=projects.filter(p=>p.parent_project_id===parent.id&&Number(p.episode_number)===next);
  if(children.length>1)throw new Error('Multiple candidate continuation projects; no duplicate created');
  if(reuseOnly&&!children.length)throw new Error('Render-only pilot requires existing episode assets');
- const project=children[0]||(await api('/api/projects/'+parent.id+'/continue','POST',{})).project;
+ const project=selectedPublic||children[0]||(await api('/api/projects/'+parent.id+'/continue','POST',{})).project;
  if(!project?.id||Number(project.episode_number)!==next)throw new Error('Continuation project invalid');
  const id=project.id;
  console.log('Continuing existing series: Part '+next);
@@ -249,8 +251,9 @@ try{
  const tags=[];let length=0;
  for(const raw of (Array.isArray(script.youtube_tags)?script.youtube_tags:[])){const tag=String(raw).trim().replace(/^#+/,'');if(tag&&!tags.includes(tag)&&tags.length<30&&length+Buffer.byteLength(tag)+1<=480){tags.push(tag);length+=Buffer.byteLength(tag)+1;}}
  jobs=(await api('/api/publishing/jobs')).jobs||[];
+ if(mode==='public'&&jobs.length>=100)throw Error('Publishing inventory possibly truncated before upload');
  if(jobs.some(j=>j.platform==='youtube'&&episode(j.title)===next))throw new Error('Duplicate publishing job detected before upload');
- const previous=jobs.find(j=>j.platform==='youtube'&&episode(j.title)===next-1&&j.status==='published'&&j.privacy==='public');
+ const previous=jobs.find(j=>j.platform==='youtube'&&j.connection_id===connectionId&&episode(j.title)===next-1&&j.status==='published'&&j.privacy==='public');
  const description=String(script.youtube_description||script.hook||'Kenji protects Neo-Tokyo.').trim()+(previous?.provider_url?'\n\nPrevious episode: '+previous.provider_url:'')+'\n\nSubscribe for the next chapter.';
  if(publishAt&&publishAt.getTime()-Date.now()<120000)throw Error('Publishing window expired before queue request; checkpoint retained');
  const job=(await api('/api/publishing/jobs','POST',{backup_id:backup.id,platform:'youtube',connection_id:connectionId,title,description,hashtags:(Array.isArray(script.hashtags)?script.hashtags:[]).join(' '),tags,privacy:mode,scheduled_at:(publishAt||new Date(Date.now()+90000)).toISOString(),...(mode==='public'?{production_key:'facelesslab:kenji:part:'+authorizedEpisode,project_id:id,publish_deadline_at:new Date(publishAt.getTime()+300000).toISOString()}: {})})).job;
