@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
-import { learningWeeklyReport,learningHistoryComparison,saveLearningSnapshot } from '../src/index.js';
+import { learningWeeklyReport,learningHistoryComparison,adaptiveLearningStrategy,learningCycleStatus,saveLearningSnapshot } from '../src/index.js';
 const now=Date.parse('2026-12-08T04:00:00Z'),observed_at=now/1000;
 const report={available:true,eligible_videos:3,median_average_view_percentage:85,experiments:[]};
 function dbAdapter(db){return {prepare(sql){const stmt=db.prepare(sql);let args=[];const q={bind(...v){args=v;return q;},async run(){return {meta:{changes:Number(stmt.run(...args).changes)}};},async first(){return stmt.get(...args)||null;}};return q;}};}
@@ -50,4 +50,35 @@ test('overlap, sparse evidence, stale observations and duplicated IDs do not aut
  assert.equal(learningHistoryComparison([recent,sparse],now).available,false);
  assert.equal(learningHistoryComparison([recent,previous],now+8*86400000).available,false);
  assert.equal(learningHistoryComparison([{...recent,end_date:'2026-11-31'},previous],now).available,false);
+});
+
+const adaptiveRows=()=>Array.from({length:6},(_,i)=>({video_id:'v'+i,title:'Original '+i,engaged_views:200,average_view_percentage:80+i*4,average_view_duration:28,duration_seconds:i<3?28:46}));
+const adaptiveSnapshot=(overrides={})=>({id:'snapshot1',range_days:28,start_date:'2026-11-10',end_date:'2026-12-07',observed_at:now/1000,report_json:JSON.stringify({available:true,videos:adaptiveRows()}),...overrides});
+test('adaptive strategy derives review-only experiments from fresh eligible evidence',()=>{
+ const r=adaptiveLearningStrategy([adaptiveSnapshot()],[],now);
+ assert.equal(r.available,true);
+ assert.equal(r.automatic_changes,false);
+ assert.equal(r.next_action,'review_proposed_experiment');
+ assert.ok(r.recommendations.some(x=>x.factor==='duration'));
+ assert.ok(r.recommendations.some(x=>x.factor==='hook'));
+ assert.ok(r.recommendations.every(x=>x.plan.review_only&&!x.plan.reserved));
+});
+test('adaptive strategy prioritizes pending reviews and rejects stale or invalid data',()=>{
+ const r=adaptiveLearningStrategy([adaptiveSnapshot()],[{status:'planned'}],now);
+ assert.equal(r.next_action,'review_existing_experiments');
+ assert.deepEqual(r.recommendations,[]);
+ assert.equal(adaptiveLearningStrategy([adaptiveSnapshot()],[],now+8*86400000).available,false);
+ assert.equal(adaptiveLearningStrategy([adaptiveSnapshot({report_json:'{invalid'})],[],now).available,false);
+ assert.equal(adaptiveLearningStrategy([adaptiveSnapshot({report_json:JSON.stringify({available:true,videos:Array(6).fill(adaptiveRows()[0])})})],[],now).available,false);
+ assert.equal(adaptiveLearningStrategy([adaptiveSnapshot({observed_at:now/1000-86400})],[],now).available,false);
+});
+test('learning cycle exposes exact weekly due state without collecting provider data',()=>{
+ assert.equal(learningCycleStatus([],now).due,true);
+ const row=adaptiveSnapshot();
+ const r=learningCycleStatus([row],now);
+ assert.equal(r.due,false);
+ assert.equal(r.automatic_collection_enabled,false);
+ assert.equal(r.next_review_at,new Date(now+7*86400000).toISOString());
+ assert.equal(learningCycleStatus([row],now+7*86400000).due,true);
+ assert.equal(learningCycleStatus([{...row,observed_at:now/1000+1}],now).due,true);
 });
