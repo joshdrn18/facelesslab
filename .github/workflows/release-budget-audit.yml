@@ -1,7 +1,7 @@
 name: FacelessLab Release Budget Audit
 on:
   push:
-    branches: ['upgrade/phase-1-safety', 'part24-budget-verification']
+    branches: ['upgrade/phase-1-safety', 'part24-budget-verification', 'phase13-final-budget-audit']
     paths: ['.github/workflows/release-budget-audit.yml']
 permissions:
   contents: read
