@@ -128,3 +128,10 @@ test('resource preflight is deferred until saved assets and checkpoint inventory
  const render=source.indexOf('workdir=await mkdtemp(');
  assert.ok(audit>=0&&audit<slot&&slot<assets&&assets<backup&&backup<preflight&&preflight<window&&window<render);
 });
+
+test('Wrangler deployment preserves operator-managed runtime controls',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const config=await readFile(new URL('../wrangler.toml',import.meta.url),'utf8');
+ const top=config.split('\n[')[0];
+ assert.ok(top.split('\n').some(line=>line.trim()==='keep_vars = true'));
+});
