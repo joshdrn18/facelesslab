@@ -1,0 +1,32 @@
+name: FacelessLab Weekly Learning Collector
+on:
+  push:
+    branches: ['phase8-weekly-learning-collector-v2']
+    paths: ['.github/workflows/weekly-learning.yml']
+  schedule:
+    - cron: '23 2 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: facelesslab-weekly-learning
+  cancel-in-progress: false
+jobs:
+  learn:
+    if: github.event_name != 'schedule' || vars.FACELESSLAB_AUTO_LEARNING == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run weekly learning guard tests
+        run: node --test tests/weekly-learning-collector.test.mjs
+      - name: Verify or collect a single eligible channel snapshot
+        env:
+          FACELESSLAB_EMAIL: ${{ secrets.FACELESSLAB_EMAIL }}
+          FACELESSLAB_PASSWORD: ${{ secrets.FACELESSLAB_PASSWORD }}
+          FACELESSLAB_AUTO_LEARNING: ${{ vars.FACELESSLAB_AUTO_LEARNING }}
+          FACELESSLAB_LEARNING_MODE: ${{ github.event_name == 'schedule' && 'collect' || 'verify' }}
+        run: node scripts/weekly-learning-collector.mjs
