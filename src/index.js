@@ -1133,6 +1133,43 @@ function inspectAudienceRetention(rows,video){
  return {profile:"audience-retention-v2",available:true,video_id:video.video_id,duration_seconds:duration,engaged_views:video.engaged_views,review_only:true,curve,opening:{first_reported_seconds:first.elapsed_seconds,first_watch_ratio:first.watch_ratio,near_three_seconds:hook.elapsed_seconds,watch_ratio:hook.watch_ratio,change_pp:Number(((hook.watch_ratio-first.watch_ratio)*100).toFixed(2)),hypothesis:"Review the opening for clarity and pacing; no automatic hook winner."},largest_decreases:drops.slice(0,5),limitations:"Audience watch ratio may exceed 1 due to repeat plays. Decreases are aggregate segment differences, not individual viewer exits or swipe-away rates. The first reported segment is not time zero; the nearest segment at or after three seconds is not an exact three-second retention measure. Engaged views are a screening criterion, not the retention ratio denominator."};
 }
 
+// Compare observed provider publication times, not planned job times.
+function publishingTimeLearning(videos,startDate,endDate){
+ const blocked=reason=>({profile:"publishing-time-learning-v2",available:false,reason,review_only:true});
+ const parseDate=d=>{const t=Date.parse(String(d)+"T00:00:00Z");return Number.isFinite(t)&&new Date(t).toISOString().slice(0,10)===d?t:NaN;};
+ const start=parseDate(startDate),end=parseDate(endDate);
+ if(!Number.isFinite(start)||end-start!==27*86400000)return blocked("A complete 28-day reporting window is required.");
+ const count=new Map();
+ for(const v of Array.isArray(videos)?videos:[]){const id=typeof v?.video_id==="string"?v.video_id.trim():"";if(id)count.set(id,(count.get(id)||0)+1);}
+ const candidates=[];
+ for(const v of Array.isArray(videos)?videos:[]){
+  const id=typeof v?.video_id==="string"?v.video_id.trim():"",at=typeof v?.published_at==="string"&&/T.*(?:Z|[+-]\d{2}:\d{2})$/.test(v.published_at)?Date.parse(v.published_at):NaN;
+  if(count.get(id)!==1||!Number.isFinite(at)||at>=start||!Number.isFinite(v.duration_seconds)||v.duration_seconds<15||v.duration_seconds>60||!Number.isFinite(v.engaged_views)||v.engaged_views<100||!Number.isFinite(v.average_view_percentage)||v.average_view_percentage<0||!Number.isFinite(v.average_view_duration)||v.average_view_duration<=0)continue;
+  const local=new Date(at+7*3600000),minutes=local.getUTCHours()*60+local.getUTCMinutes();
+  const slot=Math.abs(minutes-720)<=30?"12":Math.abs(minutes-1200)<=30?"20":null;
+  if(slot)candidates.push({id,slot,at,duration:v.duration_seconds,percentage:v.average_view_percentage,watch:v.average_view_duration});
+ }
+ const noon=candidates.filter(v=>v.slot==="12"),evening=candidates.filter(v=>v.slot==="20");
+ const possible=[];
+ for(const a of noon)for(const b of evening){const age=Math.abs(a.at-b.at)/86400000,duration=Math.abs(a.duration-b.duration);if(age<=7&&duration<=5)possible.push({a,b,age,duration});}
+ possible.sort((x,y)=>x.age-y.age||x.duration-y.duration||x.a.id.localeCompare(y.a.id)||x.b.id.localeCompare(y.b.id));
+ const used=new Set(),pairs=[];
+ for(const p of possible){if(used.has(p.a.id)||used.has(p.b.id))continue;used.add(p.a.id);used.add(p.b.id);pairs.push({noon_video_id:p.a.id,evening_video_id:p.b.id,publication_age_gap_days:Number(p.age.toFixed(2)),duration_gap_seconds:Number(p.duration.toFixed(2)),evening_minus_noon_retention_pp:Number((p.b.percentage-p.a.percentage).toFixed(2)),evening_minus_noon_watch_seconds:Number((p.b.watch-p.a.watch).toFixed(2))});}
+ const median=values=>{const a=[...values].sort((x,y)=>x-y),i=Math.floor(a.length/2);return a.length%2?a[i]:(a[i-1]+a[i])/2;};
+ return {profile:"publishing-time-learning-v2",available:pairs.length>=3,review_only:true,window:{start_date:startDate,end_date:endDate},slot_tolerance_minutes:30,noon_candidates:noon.length,evening_candidates:evening.length,matched_pairs:pairs.length,pairs,median_evening_minus_noon_retention_pp:pairs.length>=3?Number(median(pairs.map(p=>p.evening_minus_noon_retention_pp)).toFixed(2)):null,median_evening_minus_noon_watch_seconds:pairs.length>=3?Number(median(pairs.map(p=>p.evening_minus_noon_watch_seconds)).toFixed(2)):null,limitations:"Observed top-video cohort, not a randomized timing experiment. Both videos must predate the reporting window; greedy matching limits publication age and duration differences but not topic, audience or distribution. Provider publishedAt may differ from original upload time. No schedule change or best-time claim."};
+}
+// Review-only counterbalanced test design; relative days, no slot reservation or publication.
+function previewControlledExperiment(factor){
+ const variants={hook:{A:"Direct stakes opening",B:"Question-led opening",hold:["duration band","series format","publishing slot balance"]},duration:{A:"30–39 seconds",B:"45–54 seconds",hold:["opening style","series format","publishing slot balance"]},slot:{A:"12:00 WIB",B:"20:00 WIB",hold:["opening style","duration band","series format"]}};
+ if(!Object.hasOwn(variants,factor))return null;
+ const spec=variants[factor],assignments=[];
+ for(let day=1;day<=6;day++){
+  if(factor==="slot"){const v=day%2?"A":"B";assignments.push({day,slot:v==="A"?"12":"20",variant:v});}
+  else{assignments.push({day,slot:"12",variant:day%2?"A":"B"},{day,slot:"20",variant:day%2?"B":"A"});}
+ }
+ return {profile:"controlled-experiment-preview-v2",factor,variants:{A:spec.A,B:spec.B},hold_constant:spec.hold,assignments,minimum_videos_per_variant:3,minimum_engaged_views_per_video:100,measurement:"Compare predeclared equal first seven complete reporting days after each publication.",primary_metric:"average_view_percentage",guardrail_metric:"average_view_duration",review_only:true,randomized:false,reserved:false,automatic_winner:false,limitations:"Counterbalanced draft, not randomized or executed. Use distinct original episodes; no duplicate uploads. Match topic and age where possible. Reporting delays and small samples limit inference; no automatic publication or strategy change."};
+}
+
 function performanceFeedback(videos){
  const observed=n=>typeof n==="number"&&Number.isFinite(n)&&n>=0?n:null;
  const counts=new Map();
@@ -1141,7 +1178,7 @@ function performanceFeedback(videos){
  if(cohort.length<3)return {available:false,eligible_videos:cohort.length,reason:"Need at least three reported videos with 100 engaged views and watch metrics each.",experiments:[]};
  const median=values=>{const a=[...values].sort((x,y)=>x-y),i=Math.floor(a.length/2);return a.length%2?a[i]:(a[i-1]+a[i])/2;};
  const baseline=median(cohort.map(v=>v.average_view_percentage));
- const entries=cohort.map(v=>({video_id:v.video_id,title:v.title,engaged_views:v.engaged_views,average_view_percentage:v.average_view_percentage,average_view_duration:v.average_view_duration,duration_seconds:observed(v.duration_seconds),watch_minutes:observed(v.watch_minutes),delta_percentage_points:Number((v.average_view_percentage-baseline).toFixed(1))})).sort((a,b)=>b.average_view_percentage-a.average_view_percentage);
+ const entries=cohort.map(v=>({video_id:v.video_id,title:v.title,engaged_views:v.engaged_views,average_view_percentage:v.average_view_percentage,average_view_duration:v.average_view_duration,duration_seconds:observed(v.duration_seconds),published_at:typeof v.published_at==='string'?v.published_at:null,watch_minutes:observed(v.watch_minutes),delta_percentage_points:Number((v.average_view_percentage-baseline).toFixed(1))})).sort((a,b)=>b.average_view_percentage-a.average_view_percentage);
  const strongest=entries[0],weakest=entries.at(-1);
  const experiments=[];
  if(strongest.average_view_percentage-weakest.average_view_percentage>=10){
@@ -2624,6 +2661,13 @@ async function handle(request, env) {
       const experiments=await env.DB.prepare("SELECT e.id,e.snapshot_id,e.proposal_index,e.proposal_json,e.status,e.review_note,e.updated_at FROM learning_experiments e JOIN learning_snapshots s ON s.id=e.snapshot_id WHERE e.user_id=? AND s.user_id=? AND s.connection_id=? AND e.status<>'archived' ORDER BY e.updated_at DESC LIMIT 100").bind(user.id,user.id,connection.id).all();
       return json({ok:true,snapshots,weekly:learningWeeklyReport(rows.results||[]),history_comparison:learningHistoryComparison(rows.results||[]),experiments:(experiments.results||[]).map(e=>({id:e.id,snapshot_id:e.snapshot_id,proposal_index:e.proposal_index,proposal:JSON.parse(e.proposal_json),status:e.status,review_note:e.review_note,updated_at:e.updated_at}))});
     }
+    if(path==="/api/content/learning/experiment-preview"&&method==="GET"){
+      const selected=await selectSocialConnection(env,user.id,"youtube",url.searchParams.get("connection_id"));
+      if(!selected.connection)return json({ok:false,error:selected.error},409);
+      const plan=previewControlledExperiment(url.searchParams.get("factor"));
+      if(!plan)return json({ok:false,error:"Choose hook, duration, or slot."},400);
+      return json({ok:true,plan});
+    }
     if(path==="/api/content/learning/experiments"&&method==="POST"){
       const body=await request.json().catch(()=>null),snapshotId=String(body?.snapshot_id||""),index=Number(body?.proposal_index);
       if(!/^[a-f0-9-]{36}$/i.test(snapshotId)||!Number.isInteger(index)||index<0||index>10)return json({ok:false,error:"Invalid experiment proposal."},400);
@@ -2667,16 +2711,16 @@ async function handle(request, env) {
         };
         const metrics="views,likes,comments,shares,subscribersGained";
         const [totals,daily,top]=await Promise.all([queryReport({metrics}),queryReport({metrics,dimensions:"day",sort:"day"}),queryReport({metrics,dimensions:"video",sort:"-views",maxResults:"10"})]);
-        const topIds=top.map(v=>String(v.video||"")).filter(Boolean);let titles={},durations={};
+        const topIds=top.map(v=>String(v.video||"")).filter(Boolean);let titles={},durations={},publicationDates={};
         if(topIds.length){
           const videoUrl=new URL("https://www.googleapis.com/youtube/v3/videos");videoUrl.searchParams.set("part","snippet,contentDetails");videoUrl.searchParams.set("id",topIds.join(","));
           const videoResponse=await fetch(videoUrl,{headers:{authorization:"Bearer "+access},signal:AbortSignal.timeout(12000)}),videoData=await videoResponse.json().catch(()=>({}));
-          if(videoResponse.ok)for(const item of videoData.items||[]){titles[item.id]=item.snippet?.title||"Untitled video";durations[item.id]=youtubeDurationSeconds(item.contentDetails?.duration);}
+          if(videoResponse.ok)for(const item of videoData.items||[]){titles[item.id]=item.snippet?.title||"Untitled video";durations[item.id]=youtubeDurationSeconds(item.contentDetails?.duration);publicationDates[item.id]=typeof item.snippet?.publishedAt==='string'?item.snippet.publishedAt:null;}
         }
         const sum=totals[0]||{},n=k=>Math.max(0,Number(sum[k]||0)),views=n("views"),likes=n("likes"),comments=n("comments"),shares=n("shares");
         const observed=value=>value!==null&&value!==undefined&&value!==""&&Number.isFinite(Number(value))&&Number(value)>=0?Number(value):null;
         const dailyRows=daily.map(d=>({date:String(d.day||""),views:observed(d.views),likes:observed(d.likes),comments:observed(d.comments),subscribers_gained:observed(d.subscribersGained)}));
-        const topVideos=top.map(v=>({video_id:String(v.video||""),title:titles[String(v.video||"")]||"YouTube video",duration_seconds:durations[String(v.video||"")]??null,views:observed(v.views),likes:observed(v.likes),comments:observed(v.comments),shares:observed(v.shares),subscribers_gained:observed(v.subscribersGained)}));
+        const topVideos=top.map(v=>({video_id:String(v.video||""),title:titles[String(v.video||"")]||"YouTube video",duration_seconds:durations[String(v.video||"")]??null,published_at:publicationDates[String(v.video||"")]??null,views:observed(v.views),likes:observed(v.likes),comments:observed(v.comments),shares:observed(v.shares),subscribers_gained:observed(v.subscribersGained)}));
         // Optional watch-metric report. Failure must not hide existing analytics.
         let watchMetricsAvailable=false;
         if((saveSnapshot||retentionVideo!==null||url.searchParams.get("learning")==="true")&&topIds.length){
@@ -2698,6 +2742,7 @@ async function handle(request, env) {
         }
 
         const learning=watchMetricsAvailable?performanceFeedback(topVideos):{available:false,reason:"Watch metrics not requested or unavailable.",experiments:[]};
+        if(watchMetricsAvailable)learning.publishing_time_learning=publishingTimeLearning(topVideos,startDate,endDate);
         let retention=null;
         if(retentionVideo!==null){
           const matches=topVideos.filter(v=>v.video_id===retentionVideo);
@@ -3651,7 +3696,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, textBudgetPreflight, textFailureDisposition, claimScriptGeneration, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, editorialConcepts, calendarInput, titleAndSeriesPlan, previewEditorialCalendar, editorialStrategy, calendarReadiness, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, authorizedSeriesEpisode, verifySeriesContinuation, pilotDeadlineExpired, expireProtectedQueuedJobs, dailyProductionReport, commandCenterSnapshot, performanceFeedback, youtubeDurationSeconds, durationLearning, inspectAudienceRetention, learningWeeklyReport, learningHistoryComparison, saveLearningSnapshot, selectSocialConnection };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, textBudgetPreflight, textFailureDisposition, claimScriptGeneration, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, editorialConcepts, calendarInput, titleAndSeriesPlan, previewEditorialCalendar, editorialStrategy, calendarReadiness, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, authorizedSeriesEpisode, verifySeriesContinuation, pilotDeadlineExpired, expireProtectedQueuedJobs, dailyProductionReport, commandCenterSnapshot, performanceFeedback, youtubeDurationSeconds, durationLearning, inspectAudienceRetention, publishingTimeLearning, previewControlledExperiment, learningWeeklyReport, learningHistoryComparison, saveLearningSnapshot, selectSocialConnection };
 
 export default {
   async queue(batch, env) {
