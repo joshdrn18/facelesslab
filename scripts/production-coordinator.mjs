@@ -33,3 +33,27 @@ export function validateProductionQuality(report){
  if(report?.metrics?.temporal?.scan_passes!==1)reasons.push('missing_temporal_scan');
  return {accepted:reasons.length===0,reasons,next_action:reasons.length?'reject_before_backup_or_upload':'allow_next_safety_gate'};
 }
+
+export function seriesEpisode(title){
+ const n=Number(String(title||'').match(/^Part\s+(\d{1,4})\s*:/i)?.[1]||0);
+ return Number.isSafeInteger(n)&&n>=20?n:0;
+}
+export function selectSavedSeriesEpisode(projects,jobs,connectionId,anchor,authorizedEpisode){
+ if(!Array.isArray(projects)||!Array.isArray(jobs)||projects.length>=100||jobs.length>=100)throw Error('Series inventory incomplete or possibly truncated');
+ if(!connectionId||!Number.isInteger(authorizedEpisode)||authorizedEpisode<21||authorizedEpisode>120)throw Error('Invalid series authorization');
+ let parent=projects.find(p=>p.id===anchor&&Number(p.episode_number)===20);
+ if(!parent)throw Error('Part 20 source project not found');
+ const relevant=jobs.filter(j=>j.platform==='youtube'&&j.connection_id===connectionId);
+ for(let n=21;n<=authorizedEpisode;n++){
+  const candidates=projects.filter(p=>Number(p.episode_number)===n);
+  if(candidates.length!==1||candidates[0].parent_project_id!==parent.id)throw Error('Series lineage missing or ambiguous at Part '+n);
+  parent=candidates[0];
+  const records=relevant.filter(j=>seriesEpisode(j.title)===n);
+  if(n===authorizedEpisode){
+   if(jobs.some(j=>j.platform==='youtube'&&seriesEpisode(j.title)===n))throw Error('Episode already has a publishing record; do not duplicate');
+   return parent;
+  }
+  if(records.length!==1||records[0].status!=='published'||records[0].privacy!=='public'||!records[0].provider_post_id)throw Error('Predecessor publication unverified at Part '+n);
+ }
+ throw Error('Series selection failed');
+}
