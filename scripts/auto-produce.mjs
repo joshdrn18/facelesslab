@@ -1,3 +1,4 @@
+import { publishingWindow } from './publishing-window.mjs';
 import { inspectSavedAssets, validateProductionQuality } from './production-coordinator.mjs';
 import { renderSavedEpisode, RENDER_PROFILE } from './render-saved-episode.mjs';
 import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
@@ -20,9 +21,9 @@ const slot=process.env.FACELESSLAB_PUBLISH_SLOT||'';
 let publishAt=null;
 if(mode==='public'){
  if(!['12','20'].includes(slot))throw new Error('Public run requires an explicit WIB publishing slot');
- const utc=new Date();utc.setUTCHours(Number(slot)-7,0,0,0);publishAt=utc;
- const remainingMs=publishAt.getTime()-Date.now();
- if(remainingMs<120000||remainingMs>90*60000){
+ const window=publishingWindow({slot,minimumMinutes:2});publishAt=new Date(window.target);
+ const remainingMs=window.remainingMs;
+ if(!window.eligible){
   console.log('::notice::Production skipped: outside authorized publishing window; target='+publishAt.toISOString()+' remainingMs='+remainingMs+'. No upload queued.');
   process.exit(0);
  }
