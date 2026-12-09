@@ -1,5 +1,5 @@
 import { publishingWindow } from './publishing-window.mjs';
-import { inspectSavedAssets, validateProductionQuality, seriesEpisode, selectSavedSeriesEpisode, validatePublicPublishingHealth, inspectPublishingSlot, readBoundedMedia, resolveRunnerAuthorization } from './production-coordinator.mjs';
+import { inspectSavedAssets, validateProductionQuality, seriesEpisode, selectSavedSeriesEpisode, validatePublicPublishingHealth, inspectPublishingSlot, readBoundedMedia, resolveRunnerAuthorization, validateCheckpointDownload, validateCheckpointPresence } from './production-coordinator.mjs';
 import { renderSavedEpisode, RENDER_PROFILE } from './render-saved-episode.mjs';
 import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -158,6 +158,7 @@ try{
  let nativeQuality=null;
  if(recoveredBackup){
   const saved=await fetch(BASE+'/api/video-backups/'+recoveredBackup.id,{headers:{authorization:'Bearer '+token},signal:AbortSignal.timeout(120000)});
+  try{validateCheckpointDownload(saved,recoveredBackup);}catch(error){await saved.body?.cancel().catch(()=>{});throw error;}
   const bytes=await readBoundedMedia(saved,recoveredBackup.size,{expectedBytes:recoveredBackup.size});
   await writeFile(file,bytes);
   console.log('Recovered saved render checkpoint; skipping browser rendering.');
@@ -265,6 +266,12 @@ try{
   const freshProjects=(await api('/api/projects')).projects;
   const freshProject=selectSavedSeriesEpisode(freshProjects,jobs,connectionId,anchor,authorizedEpisode);
   if(freshProject.id!==id)throw Error('Series lineage changed during rendering; checkpoint retained');
+  // Revalidate both the unique durable checkpoint and the exact source identity
+  // after all other read-only gates, immediately before the single queue write.
+  validateCheckpointPresence(findCheckpoint(await api('/api/video-backups'),checkpointTitle),backup,{title:checkpointTitle,size:Number(result.format.size),duration});
+  const [finalScript,finalVoice,finalVisuals,finalSubtitles]=await Promise.all(['script','voice','visuals','subtitles'].map(stage=>api('/api/projects/'+id+'/'+stage)));
+  const finalTitle='FL-CP-'+RENDER_PROFILE+'-'+id+'-'+createHash('sha256').update(checkpointIdentity(id,finalScript,finalVoice,finalVisuals,finalSubtitles)).digest('hex');
+  if(finalTitle!==checkpointTitle||JSON.stringify(finalScript.script)!==JSON.stringify(script))throw Error('Saved source or publication metadata changed before queue request; checkpoint retained');
  }
  if(publishAt&&publishAt.getTime()-Date.now()<120000)throw Error('Publishing window expired before queue request; checkpoint retained');
  const job=(await api('/api/publishing/jobs','POST',{backup_id:backup.id,platform:'youtube',connection_id:connectionId,title,description,hashtags:(Array.isArray(script.hashtags)?script.hashtags:[]).join(' '),tags,privacy:mode,scheduled_at:(publishAt||new Date(Date.now()+90000)).toISOString(),...(mode==='public'?{production_key:'facelesslab:kenji:part:'+authorizedEpisode,project_id:id,publish_deadline_at:new Date(publishAt.getTime()+300000).toISOString()}: {})})).job;

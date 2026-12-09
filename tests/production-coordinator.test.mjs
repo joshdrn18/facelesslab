@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {inspectSavedAssets,validateProductionQuality,selectSavedSeriesEpisode,seriesEpisode,validatePublicPublishingHealth,inspectPublishingSlot,readBoundedMedia,planProductionBuffer,resolveRunnerAuthorization,inspectIntegratedReadiness} from '../scripts/production-coordinator.mjs';
+import {inspectSavedAssets,validateProductionQuality,selectSavedSeriesEpisode,seriesEpisode,validatePublicPublishingHealth,inspectPublishingSlot,readBoundedMedia,planProductionBuffer,resolveRunnerAuthorization,inspectIntegratedReadiness,validateCheckpointDownload,validateCheckpointPresence} from '../scripts/production-coordinator.mjs';
 const id=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
 function fixture(){
  return [{status:'completed',generation_id:id(1),script:{scenes:[{scene:2},{scene:1}]}},{status:'completed',generation_id:id(2),voice:{generation_id:id(2),bytes:1024}},{visuals:[{scene_number:1,generation_id:id(3),bytes:2048},{scene_number:2,generation_id:id(4),bytes:2048}]},{generation_id:id(5),subtitles:{cues:[{start:0,end:2,text:'Original caption'}]}}];
@@ -147,4 +147,27 @@ test('integrated readiness distinguishes synchronized authorization from actual 
  assert.ok(inspectIntegratedReadiness({plan,episodes,health:{...health,authorized_episode:21},env}).blockers.includes('worker_episode_not_next'));
  assert.ok(inspectIntegratedReadiness({plan,episodes,health,env:{...env,FACELESSLAB_PAUSE:'true'}}).blockers.includes('runner_paused'));
  assert.equal(inspectIntegratedReadiness({plan,episodes:[],health,env}).configuration_aligned,false);
+});
+
+test('recovery rejects a checkpoint with changed or malformed download metadata',()=>{
+ const backup={id:id(1),title:'FL-CP-test',size:10000,duration:36.101,quality:720};
+ const headers={'content-type':'video/mp4','content-length':'10000','x-video-title':encodeURIComponent(backup.title),'x-video-quality':'720','x-video-duration':'36.101'};
+ const response=patch=>new Response(null,{headers:{...headers,...patch}});
+ assert.doesNotThrow(()=>validateCheckpointDownload(response({}),backup));
+ for(const patch of [{'x-video-title':'wrong'},{'x-video-title':'%'},{'content-length':'10001'},{'content-length':'1e4'},{'x-video-duration':'37'},{'x-video-duration':'NaN'},{'x-video-quality':'480'},{'content-type':'text/html'}])assert.throws(()=>validateCheckpointDownload(response(patch),backup),/Checkpoint/);
+});
+test('final checkpoint presence requires the same unique verified record and probed duration',()=>{
+ const backup={id:id(1),title:'FL-CP-test',size:10000,duration:36.101,quality:720};
+ const expected={title:backup.title,size:10000,duration:36.101};
+ assert.equal(validateCheckpointPresence({...backup},backup,expected),true);
+ for(const current of [null,{...backup,id:id(2)},{...backup,title:'changed'},{...backup,size:10001},{...backup,duration:37},{...backup,quality:480}])assert.throws(()=>validateCheckpointPresence(current,backup,expected),/no upload queued/);
+});
+test('final source and checkpoint gates occur before the single queue request',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const source=await readFile(new URL('../scripts/auto-produce.mjs',import.meta.url),'utf8');
+ const checkpoint=source.indexOf("validateCheckpointPresence(findCheckpoint(await api('/api/video-backups')");
+ const final=source.indexOf('const finalTitle=',checkpoint);
+ const queue=source.indexOf("api('/api/publishing/jobs','POST'",final);
+ assert.ok(checkpoint>=0&&final>checkpoint&&queue>final);
+ assert.equal(source.split("api('/api/publishing/jobs','POST'").length,2);
 });
