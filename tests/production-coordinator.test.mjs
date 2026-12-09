@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {inspectSavedAssets,validateProductionQuality,selectSavedSeriesEpisode,seriesEpisode,validatePublicPublishingHealth} from '../scripts/production-coordinator.mjs';
+import {inspectSavedAssets,validateProductionQuality,selectSavedSeriesEpisode,seriesEpisode,validatePublicPublishingHealth,inspectPublishingSlot} from '../scripts/production-coordinator.mjs';
 const id=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
 function fixture(){
  return [{status:'completed',generation_id:id(1),script:{scenes:[{scene:2},{scene:1}]}},{status:'completed',generation_id:id(2),voice:{generation_id:id(2),bytes:1024}},{visuals:[{scene_number:1,generation_id:id(3),bytes:2048},{scene_number:2,generation_id:id(4),bytes:2048}]},{generation_id:id(5),subtitles:{cues:[{start:0,end:2,text:'Original caption'}]}}];
@@ -61,4 +61,18 @@ test('public publishing health fails closed on stale authorization, pause or unc
  for(const bad of [null,{}, {...good,authorized_episode:24},{...good,authorized_episode:'23'},{...good,paused:true},{...good,paused:undefined},{...good,pilot_deadline_protection:false},{...good,unknown_uploads:1},{...good,unknown_uploads:null},{...good,unknown_uploads:undefined}])assert.equal(validatePublicPublishingHealth(bad,23).accepted,false);
  assert.equal(validatePublicPublishingHealth(good,121).accepted,false);
  assert.equal(validatePublicPublishingHealth(good,NaN).accepted,false);
+});
+
+test('production slot gate counts all public YouTube jobs and reserves occupied slots',()=>{
+ const target=Date.parse('2026-12-10T05:00:00Z'), at=target/1000;
+ const job=(offset,overrides={})=>({platform:'youtube',privacy:'public',title:'Unrelated short',scheduled_at:at+offset,created_at:at-3600,...overrides});
+ assert.equal(inspectPublishingSlot([],target).accepted,true);
+ assert.equal(inspectPublishingSlot([job(-3600)],target).accepted,true);
+ assert.deepEqual(inspectPublishingSlot([job(-3600),job(3600)],target).reasons,['daily_cap_reached']);
+ assert.deepEqual(inspectPublishingSlot([job(0,{privacy:'private'})],target).reasons,['slot_already_used']);
+ assert.equal(inspectPublishingSlot([job(-6*3600)],target).publicCount,1);
+ assert.equal(inspectPublishingSlot([job(-13*3600)],target).publicCount,0);
+ assert.equal(inspectPublishingSlot([job(0,{platform:'tiktok'})],target).accepted,true);
+ assert.equal(inspectPublishingSlot([job(3600,{scheduled_at:null,created_at:at-60})],target).publicCount,1);
+ for(const invalid of [null,Array(100).fill(job(3600)),[null],[job(3600,{scheduled_at:'bad'})],[job(3600,{scheduled_at:null,created_at:null})]])assert.equal(inspectPublishingSlot(invalid,target).accepted,false);
 });
