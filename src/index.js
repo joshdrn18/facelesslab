@@ -1104,7 +1104,26 @@ function durationLearning(videos){
   return {label:b.label,video_count:rows.length,engaged_views:rows.reduce((n,v)=>n+v.engaged_views,0),median_view_percentage:rows.length>=3?Number(median(rows.map(v=>v.average_view_percentage)).toFixed(2)):null,median_watch_seconds:rows.length>=3?Number(median(rows.map(v=>v.average_view_duration)).toFixed(2)):null};
  });
  const comparable=groups.filter(g=>g.video_count>=3);
- return {profile:"duration-learning-v2",available:comparable.length>=2,eligible_videos:eligible.length,groups,review_only:true,proposal:comparable.length>=2?{hypothesis:"Test two duration bands on original episodes while keeping hook format, topic and slot comparable.",minimum_videos_per_variant:3,minimum_engaged_views_per_video:100,primary_metric:"average_view_percentage",guardrail_metric:"average_view_duration",decision:"Manual review; do not select a winner from these observational groups."}:null,limitations:"Actual YouTube duration only; 15–60 second video cohort is not verified Shorts-only. Retention and watch seconds have different interpretations. Topic, format, audience mix, age and top-video selection may confound comparisons."};
+ // Compare both metrics, with a practical review band rather than a claimed
+ // statistically significant winner. Each distinct video has equal weight.
+ const comparison=[];
+ for(let i=0;i<comparable.length;i++)for(let j=i+1;j<comparable.length;j++){
+  const a=comparable[i],b=comparable[j];
+  const pp=Number((b.median_view_percentage-a.median_view_percentage).toFixed(2));
+  const watch=Number((b.median_watch_seconds-a.median_watch_seconds).toFixed(2));
+  const sign=(v,threshold)=>v>=threshold?1:v<=-threshold?-1:0;
+  const p=sign(pp,5),w=sign(watch,2);
+  const pattern=p*w<0?"tradeoff":p===0&&w===0?"within_review_band":p===w?"same_direction":"one_metric_outside_band";
+  comparison.push({shorter_band:a.label,longer_band:b.label,longer_minus_shorter_retention_pp:pp,longer_minus_shorter_watch_seconds:watch,pattern});
+ }
+ const variability=bins.map((b,i)=>{
+  const rows=eligible.filter(v=>v.duration_seconds>=b.min&&v.duration_seconds<b.max);
+  const g=groups[i];
+  const mad=(key,center)=>rows.length>=3?Number(median(rows.map(v=>Math.abs(v[key]-center))).toFixed(2)):null;
+  return {label:b.label,video_count:rows.length,retention_mad_pp:mad("average_view_percentage",g.median_view_percentage),watch_mad_seconds:mad("average_view_duration",g.median_watch_seconds)};
+ });
+ const duration_intelligence={profile:"duration-tradeoff-v3",available:comparable.length>=2,comparisons:comparison,variability,review_thresholds:{retention_pp:5,watch_seconds:2},review_only:true,automatic_winner:false,limitations:"Equal-video medians and median absolute deviations describe the reported cohort, not statistical significance. Thresholds are editorial heuristics. No causal duration effect or automatic duration setting."};
+ return {profile:"duration-learning-v2",duration_intelligence,available:comparable.length>=2,eligible_videos:eligible.length,groups,review_only:true,proposal:comparable.length>=2?{hypothesis:"Test two duration bands on original episodes while keeping hook format, topic and slot comparable.",minimum_videos_per_variant:3,minimum_engaged_views_per_video:100,primary_metric:"average_view_percentage",guardrail_metric:"average_view_duration",decision:"Manual review; do not select a winner from these observational groups."}:null,limitations:"Actual YouTube duration only; 15–60 second video cohort is not verified Shorts-only. Retention and watch seconds have different interpretations. Topic, format, audience mix, age and top-video selection may confound comparisons."};
 }
 
 // Analyze aggregate curve changes, not viewer exits or individual watch paths.

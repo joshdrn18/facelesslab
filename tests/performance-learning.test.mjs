@@ -164,3 +164,22 @@ test('hook performance separates opening from followthrough without inferring ho
  assert.equal(flat.review_focus,'no_threshold_crossed');assert.equal(flat.experiment_preview,null);
  assert.equal(inspectAudienceRetention(curve().slice(1),retentionVideo).hook_performance,undefined);
 });
+
+test('duration intelligence distinguishes retention/watch-time tradeoffs and variability',()=>{
+ const rows=[...Array.from({length:3},(_,i)=>({...video('short'+i,95+i*5),duration_seconds:25,average_view_duration:23+i})),...Array.from({length:3},(_,i)=>({...video('long'+i,70+i*5),duration_seconds:50,average_view_duration:34+i}))];
+ const r=durationLearning(rows).duration_intelligence;
+ assert.equal(r.available,true);assert.equal(r.automatic_winner,false);
+ assert.deepEqual(r.comparisons,[{shorter_band:'15–29s',longer_band:'45–60s',longer_minus_shorter_retention_pp:-25,longer_minus_shorter_watch_seconds:11,pattern:'tradeoff'}]);
+ assert.equal(r.variability[0].retention_mad_pp,5);
+ assert.equal(r.variability[0].watch_mad_seconds,1);
+ assert.equal(r.variability[1].retention_mad_pp,null);
+ assert.match(r.limitations,/not statistical significance/);
+ const missing=durationLearning(rows.slice(0,4)).duration_intelligence;
+ assert.equal(missing.available,false);assert.deepEqual(missing.comparisons,[]);
+ assert.equal(durationLearning([...rows,rows[0]]).duration_intelligence.available,false);
+});
+test('duration intelligence does not declare a winner when both metrics move together',()=>{
+ const rows=[...Array.from({length:3},(_,i)=>({...video('a'+i,70),duration_seconds:25,average_view_duration:20})),...Array.from({length:3},(_,i)=>({...video('b'+i,90),duration_seconds:50,average_view_duration:40}))];
+ const r=durationLearning(rows).duration_intelligence;
+ assert.equal(r.comparisons[0].pattern,'same_direction');assert.equal(r.review_only,true);assert.equal(r.automatic_winner,false);
+});
