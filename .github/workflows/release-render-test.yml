@@ -1,10 +1,10 @@
 name: FacelessLab Saved Episode Release Verification
 on:
   push:
-    branches: ['phase5-release-verification', 'part24-render-verification']
+    branches: ['phase5-release-verification', 'part24-render-verification', 'phase11-narration-sound-v3']
     paths: ['.github/workflows/release-render-test.yml']
 # Explicit workflow-only trigger: avoid consuming runner time on every source edit.
-# V20 verification includes bounded motion on legacy contained media.
+# Phase 11 V24: bounded real-media verification, with original Foley enabled for QA.
 permissions:
   contents: read
 jobs:
@@ -47,7 +47,7 @@ jobs:
           import {join} from 'node:path';
           import {renderSavedEpisode,RENDER_PROFILE} from './scripts/render-saved-episode.mjs';
           import {inspectMedia,QUALITY_PROFILE} from './scripts/media-quality-inspector.mjs';
-          import {inspectSavedAssets,validateProductionQuality} from './scripts/production-coordinator.mjs';
+          import {inspectSavedAssets,validateProductionQuality,readBoundedMedia} from './scripts/production-coordinator.mjs';
           const base='https://facelesslab-api.joshdrn18.workers.dev',anchor='f0e787d4-8084-44f5-9f45-3888c2e7b256';
           let token,dir;
           const get=async path=>{
@@ -82,20 +82,15 @@ jobs:
             const download=async(path,max)=>{
               if(!path.startsWith(root+'/'))throw Error('Unexpected media path');
               const r=await fetch(base+path,{headers:{authorization:'Bearer '+token},signal:AbortSignal.timeout(90000)});
-              if(!r.ok||!r.body)throw Error('Media read failed '+r.status);
-              const size=Number(r.headers.get('content-length')||0);
-              if(size>max)throw Error('Media exceeds limit');
-              const reader=r.body.getReader(),chunks=[];let total=0;
-              try{for(;;){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>max){await reader.cancel();throw Error('Media exceeds limit');}chunks.push(Buffer.from(value));}}finally{reader.releaseLock();}
-              if(!total||(size&&size!==total))throw Error('Media length mismatch');
-              return Buffer.concat(chunks,total);
+              return readBoundedMedia(r,max);
             };
             dir=await mkdtemp(join(tmpdir(),'fl-release-render-'));const output=join(dir,'part24.mp4');
             const started=performance.now();
-            const render=await renderSavedEpisode({projectId:id,scriptState,voice,visuals,subtitles,workdir:dir,outputPath:output,download,inspect:inspectMedia,canRetry:elapsed=>elapsed<5*60000});
+            const render=await renderSavedEpisode({projectId:id,scriptState,voice,visuals,subtitles,workdir:dir,outputPath:output,download,inspect:inspectMedia,soundDesign:true,canRetry:elapsed=>elapsed<5*60000});
             const qc=render.media_quality;
             const report={episode:24,render,qc,decision:validateProductionQuality(qc),elapsed_ms:Math.round(performance.now()-started),noInference:true,noBackupWrite:true,noPublishing:true};
             if(render.profile!==RENDER_PROFILE||qc?.profile!==QUALITY_PROFILE||qc.metrics?.temporal?.scan_passes!==1||qc.quality_score?.complete!==true)throw Error('Release render or quality profile mismatch');
+            if(render.audio_mastering?.profile!=='narration-first-v3'||render.sound_design?.profile!=='procedural-sfx-v3'||render.sound_design?.enabled!==true||render.grading?.profile!=='source-aware-color-v3'||render.transitions?.profile!=='frame-preserving-v3'||!qc.quality_score.slow_motion_evidence)throw Error('Phase 11 evidence missing');
             console.log(JSON.stringify(report));
             await appendFile(process.env.GITHUB_STEP_SUMMARY,'### Real saved media test\n\n'+JSON.stringify(report,null,2)+'\n');
             if(!report.decision.accepted)throw Error('Real media QC failed: '+report.decision.reasons.join(', '));
