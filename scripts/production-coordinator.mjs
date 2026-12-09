@@ -57,3 +57,13 @@ export function selectSavedSeriesEpisode(projects,jobs,connectionId,anchor,autho
  }
  throw Error('Series selection failed');
 }
+
+// Fail closed on a changed authorization or uncertain provider state.
+export function validatePublicPublishingHealth(health,authorizedEpisode){
+ const reasons=[];
+ if(!Number.isInteger(authorizedEpisode)||authorizedEpisode<21||authorizedEpisode>120||health?.authorized_episode!==authorizedEpisode)reasons.push('authorization_mismatch');
+ if(health?.paused!==false)reasons.push('paused_or_unavailable');
+ if(health?.pilot_deadline_protection!==true)reasons.push('deadline_protection_unavailable');
+ if(health?.unknown_uploads!==0)reasons.push('uncertain_uploads_or_missing_status');
+ return {accepted:reasons.length===0,reasons};
+}

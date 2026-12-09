@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {inspectSavedAssets,validateProductionQuality,selectSavedSeriesEpisode,seriesEpisode} from '../scripts/production-coordinator.mjs';
+import {inspectSavedAssets,validateProductionQuality,selectSavedSeriesEpisode,seriesEpisode,validatePublicPublishingHealth} from '../scripts/production-coordinator.mjs';
 const id=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
 function fixture(){
  return [{status:'completed',generation_id:id(1),script:{scenes:[{scene:2},{scene:1}]}},{status:'completed',generation_id:id(2),voice:{generation_id:id(2),bytes:1024}},{visuals:[{scene_number:1,generation_id:id(3),bytes:2048},{scene_number:2,generation_id:id(4),bytes:2048}]},{generation_id:id(5),subtitles:{cues:[{start:0,end:2,text:'Original caption'}]}}];
@@ -53,4 +53,12 @@ test('saved series selection requires exact lineage and confirmed same-channel p
  assert.throws(()=>selectSavedSeriesEpisode([...projects,{id:'duplicate',episode_number:22,parent_project_id:'other'}],jobs,'c','anchor',22),/ambiguous/);
  assert.throws(()=>selectSavedSeriesEpisode(Array.from({length:100},()=>projects[0]),jobs,'c','anchor',22),/truncated/);
  assert.equal(seriesEpisode('Not a Part 22: Original'),0);
+});
+
+test('public publishing health fails closed on stale authorization, pause or uncertain uploads',()=>{
+ const good={authorized_episode:23,paused:false,pilot_deadline_protection:true,unknown_uploads:0};
+ assert.deepEqual(validatePublicPublishingHealth(good,23),{accepted:true,reasons:[]});
+ for(const bad of [null,{}, {...good,authorized_episode:24},{...good,authorized_episode:'23'},{...good,paused:true},{...good,paused:undefined},{...good,pilot_deadline_protection:false},{...good,unknown_uploads:1},{...good,unknown_uploads:null},{...good,unknown_uploads:undefined}])assert.equal(validatePublicPublishingHealth(bad,23).accepted,false);
+ assert.equal(validatePublicPublishingHealth(good,121).accepted,false);
+ assert.equal(validatePublicPublishingHealth(good,NaN).accepted,false);
 });
