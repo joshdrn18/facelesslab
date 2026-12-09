@@ -1,7 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { inspectSceneContinuity, CONTINUITY_QC_PROFILE } from '../src/continuity-qc.js';
+import { inspectSceneContinuity, CONTINUITY_QC_PROFILE, summarizeCharacterEvidence } from '../src/continuity-qc.js';
 import { renderCinematic, RENDER_PROFILE } from './native-cinematic-render.mjs';
 
 // Retry once with a static, frame-preserving edit, only for isolated severe jitter.
@@ -57,7 +57,7 @@ export async function renderSavedEpisode({projectId,scriptState,voice,visuals,su
  }
  const options={scenes,voicePath,cues:captions.map(c=>({start:Number(c.start),end:Number(c.end),text:String(c.text||''),...(Array.isArray(c.words)?{words:c.words}:{})})),outputPath,quality:720,fps:30,motion:'cinematic',soundDesign:soundDesign===true};
  const result=typeof inspect==='function'?await renderWithCorrection(options,{render,inspect,canRetry}):await render(options);
- return {...result,continuity:{profile:CONTINUITY_QC_PROFILE,passed:true,visual_identity_verified:false,scenes:continuity}};
+ return {...result,continuity:{profile:CONTINUITY_QC_PROFILE,passed:true,visual_identity_verified:false,character_evidence:summarizeCharacterEvidence(continuity),scenes:continuity}};
 }
 
 export { RENDER_PROFILE };

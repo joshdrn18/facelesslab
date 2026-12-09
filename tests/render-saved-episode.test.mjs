@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp,rm,readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { sceneContinuityManifest, continuityFingerprint, inspectSceneContinuity, resolveSceneCast } from '../src/continuity-qc.js';
+import { sceneContinuityManifest, continuityFingerprint, inspectSceneContinuity, resolveSceneCast, inspectCharacterEvidence, summarizeCharacterEvidence } from '../src/continuity-qc.js';
 import { renderSavedEpisode,renderWithCorrection } from '../scripts/render-saved-episode.mjs';
 const projectId='12345678-1234-1234-1234-123456789abc';
 const g1='12345678-1234-1234-1234-123456789ab1',g2='12345678-1234-1234-1234-123456789ab2';
@@ -81,4 +81,18 @@ test('correction cannot bypass other errors, deadline or repeated failure',async
   const result=await renderWithCorrection(options,{render:async()=>{renders++;return {};},inspect:async()=>({passed:false,errors}),canRetry:()=>allow});
   assert.equal(renders,expected);assert.equal(result.media_quality.passed,false);
  }
+});
+
+test('character evidence distinguishes equipment and reference metadata from visual proof',()=>{
+ const script={characters:[{id:'hero',name:'Hero',signature_outfit:'blue coat',signature_equipment:'silver sword'},{id:'ally',name:'Ally'}]};
+ const scene={scene:1,character_ids:['hero','ally'],character_equipment:{hero:{outfit:'red armor',equipment:'silver sword',condition:'damaged'}}};
+ const metadata={character_equipment:{hero:{outfit:'red armor',equipment:'silver sword',condition:'damaged'},ally:{outfit:'',equipment:'',condition:'normal'}},individual_reference_ids:['hero'],individual_reference_count:1};
+ const good=inspectCharacterEvidence(script,scene,metadata);
+ assert.deepEqual(good.errors,[]);assert.equal(good.equipment_snapshot_verified,true);assert.equal(good.individual_reference_coverage,.5);assert.equal(good.visual_identity_verified,false);
+ const wrong=inspectCharacterEvidence(script,scene,{...metadata,character_equipment:{...metadata.character_equipment,hero:{outfit:'blue coat',equipment:'silver sword',condition:'damaged'}}});
+ assert.ok(wrong.errors.includes('EQUIPMENT_SNAPSHOT_MISMATCH'));
+ assert.ok(inspectCharacterEvidence(script,scene,{...metadata,individual_reference_ids:['other']}).errors.includes('INDIVIDUAL_REFERENCE_METADATA_MISMATCH'));
+ assert.ok(inspectCharacterEvidence(script,scene,{}).warnings.includes('EQUIPMENT_SNAPSHOT_UNAVAILABLE'));
+ const summary=summarizeCharacterEvidence([{character_evidence:good,warnings:[]},{character_evidence:inspectCharacterEvidence(script,scene,{}),warnings:['missing']}]);
+ assert.equal(summary.equipment_verified_scenes,1);assert.equal(summary.fully_individual_conditioned_scenes,0);assert.equal(summary.visual_identity_verified,false);
 });
