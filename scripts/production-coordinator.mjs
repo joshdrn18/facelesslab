@@ -24,3 +24,12 @@ export function inspectSavedAssets(scriptState,voice,visuals,subtitles){
  const blockers=Object.entries(departments).filter(([,status])=>status!=='ready').map(([department,status])=>({department,status}));
  return {profile:'saved-asset-coordinator-v2',scriptReady,voiceReady,sceneCount:scenes.length,missingScenes,ambiguousScenes,subtitleReady,departments,blockers,ready:blockers.length===0,next_action:blockers.length?'inspect_existing_assets':'validate_and_render',inference_allowed:false};
 }
+
+export function validateProductionQuality(report){
+ const reasons=[];
+ if(report?.passed!==true)reasons.push('quality_gate_failed');
+ if(!Array.isArray(report?.errors)||report.errors.length)reasons.push('unresolved_quality_errors');
+ if(report?.quality_score?.complete!==true||report?.quality_score?.gate_passed!==true)reasons.push('incomplete_technical_evidence');
+ if(report?.metrics?.temporal?.scan_passes!==1)reasons.push('missing_temporal_scan');
+ return {accepted:reasons.length===0,reasons,next_action:reasons.length?'reject_before_backup_or_upload':'allow_next_safety_gate'};
+}
