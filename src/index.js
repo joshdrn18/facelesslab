@@ -281,6 +281,15 @@ async function reserveTextRequest(env,tokenLimit){
   const claim=await env.DB.prepare("UPDATE ai_text_daily_budget SET requests=requests+1,reserved_completion_tokens=reserved_completion_tokens+?,updated_at=unixepoch() WHERE utc_date=? AND requests<? AND reserved_completion_tokens+?<=?").bind(tokenLimit,date,TEXT_DAILY_REQUEST_CAP,tokenLimit,TEXT_DAILY_COMPLETION_CAP).run();
   if(Number(claim.meta?.changes||0)!==1)throw providerFailure("TEXT_DAILY_BUDGET_STOP",0,"External text daily request or completion-token reservation limit reached.");
 }
+async function textBudgetPreflight(env,tokenLimit=3500,now=new Date()){
+ if(!Number.isSafeInteger(tokenLimit)||tokenLimit<1||tokenLimit>6000)throw providerFailure("TEXT_PROVIDER_NOT_ELIGIBLE",0,"Invalid text token reservation.");
+ const date=now.toISOString().slice(0,10);
+ const row=await env.DB.prepare("SELECT requests,reserved_completion_tokens FROM ai_text_daily_budget WHERE utc_date=?").bind(date).first();
+ const requests=row===null?0:row.requests,tokens=row===null?0:row.reserved_completion_tokens;
+ const valid=Number.isSafeInteger(requests)&&requests>=0&&Number.isSafeInteger(tokens)&&tokens>=0;
+ return {allowed:valid&&requests<TEXT_DAILY_REQUEST_CAP&&tokens+tokenLimit<=TEXT_DAILY_COMPLETION_CAP,requested_tokens:tokenLimit,remaining_requests:valid?Math.max(0,TEXT_DAILY_REQUEST_CAP-requests):null,remaining_tokens:valid?Math.max(0,TEXT_DAILY_COMPLETION_CAP-tokens):null};
+}
+
 async function readProviderHealth(env,key){
   return env.DB.prepare("SELECT status,checked_at,cooldown_until,http_status FROM ai_text_provider_health WHERE provider_key=?").bind(key).first();
 }
@@ -322,6 +331,8 @@ async function runTextProvider(env,provider,prompt,systemPrompt=null,temperature
   if(provider.state!=="eligible")throw providerFailure("TEXT_PROVIDER_NOT_ELIGIBLE",0,"Text provider is disabled, unconfigured or blocked by endpoint policy.");
   const key=providerHealthKey(provider),before=await readProviderHealth(env,key),now=Date.now();
   if(before?.cooldown_until>now)throw providerFailure("TEXT_PROVIDER_COOLDOWN",before.http_status,"Text provider temporarily paused after an earlier failure.");
+  const budget=await textBudgetPreflight(env);
+  if(!budget.allowed)throw providerFailure("TEXT_DAILY_BUDGET_STOP",0,"Insufficient verified text budget for the selected model request.");
   try{
     const result=await callAiProvider(env,provider,prompt,systemPrompt,temperature);
     await writeProviderHealth(env,key,"healthy",Date.now(),0,200).catch(()=>{});
@@ -1303,13 +1314,12 @@ async function processVoiceQueueMessage(message, env) {
   const input=JSON.parse(row.input_json||"{}"),scriptRow=await env.DB.prepare("SELECT output_json FROM generations WHERE id=? AND project_id=? AND user_id=? AND stage='script' AND status='completed'").bind(input.script_generation_id,projectId,userId).first();
   if(!scriptRow)throw new Error("The source script is no longer available.");
   const script=JSON.parse(scriptRow.output_json);
-  // Normalize narration for Aura-2 while preserving its wording and sentence order.
+  // Normalize narration for Aura-1 while preserving its wording and sentence order.
   const rawNarration=String(script.narration||(script.scenes||[]).map(s=>s.voiceover||"").join(" "));
   const normalizedNarration=normalizeVoiceNarration(rawNarration);
   const pronunciation=applyPronunciations(normalizedNarration,input.pronunciation_dictionary);
   const narration=pronunciation.text;
   if(!narration||narration.length>2000)throw new Error("Narration is empty or exceeds the 2,000 character per request limit after pronunciation processing.");
-  await env.DB.prepare("UPDATE generations SET status='processing',updated_at=unixepoch() WHERE id=? AND user_id=?").bind(generationId,userId).run();
   const model="@cf/deepgram/aura-1";
   const provider="cloudflare-workers-ai";
   const voice="luna";
@@ -1329,6 +1339,11 @@ async function processVoiceQueueMessage(message, env) {
     console.log(JSON.stringify({event:"background_voice_checkpoint_recovered",generation_id:generationId,project_id:projectId,bytes:checkpoint.size}));
     message.ack();return;
   }
+  // Only a queued generation may start new inference. Processing redeliveries
+  // can recover an existing object above, but never repeat an uncertain call.
+  if(row.status!=="queued"){message.ack();return;}
+  const claim=await env.DB.prepare("UPDATE generations SET status='processing',updated_at=unixepoch() WHERE id=? AND user_id=? AND stage='voice' AND status='queued'").bind(generationId,userId).run();
+  if(Number(claim.meta?.changes||0)!==1){message.ack();return;}
   const result=await runTrackedAI(env,{user_id:userId,project_id:projectId,generation_id:generationId,stage:"voice",input_characters:narration.length},model,{text:narration,speaker:voice,encoding:"mp3"});
   const audioValue=result&&typeof result.getReader==="function"?result:(typeof result==="string"?result:result?.audio);
   let audio;
@@ -3478,7 +3493,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, textFailureDisposition, claimScriptGeneration, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, editorialConcepts, calendarInput, titleAndSeriesPlan, previewEditorialCalendar, editorialStrategy, calendarReadiness, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot, selectSocialConnection };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, textBudgetPreflight, textFailureDisposition, claimScriptGeneration, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, editorialConcepts, calendarInput, titleAndSeriesPlan, previewEditorialCalendar, editorialStrategy, calendarReadiness, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot, selectSocialConnection };
 
 export default {
   async queue(batch, env) {
