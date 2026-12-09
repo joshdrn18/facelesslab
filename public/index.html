@@ -1056,6 +1056,10 @@ textarea{line-height:1.65}
 /* Pipeline and media preview */
 .fl-pipeline{margin-top:14px;border:1px solid #34425e;background:#101827;border-radius:13px;padding:16px}.fl-pipeline select{max-width:100%;min-width:0}.fl-pipeline-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin-top:12px}.fl-pipeline-stage{padding:12px;border:1px solid #35425c;background:#192337;border-radius:10px;min-width:0}.fl-pipeline-stage b{display:block;margin-bottom:7px}.fl-pipeline-stage span{display:block;font-size:12px;color:#b9c6da;overflow-wrap:anywhere}.fl-pipeline-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.fl-pipeline-head select{flex:1;min-width:160px}.fl-media-dialog{color:#eff4ff;background:#111827;border:1px solid #47536d;border-radius:16px;padding:16px;width:min(94vw,540px);max-height:92dvh;overflow:auto}.fl-media-dialog::backdrop{background:#050810d9}.fl-media-dialog video{display:block;width:100%;max-height:65dvh;background:#070a12;border-radius:10px;object-fit:contain}.fl-media-dialog h3{margin:0 0 8px;overflow-wrap:anywhere}.fl-media-head{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}.fl-media-head button{flex-shrink:0}.fl-media-dialog :focus-visible{outline:2px solid #a18aff;outline-offset:3px}
 @media(max-width:760px){.fl-pipeline-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:380px){.fl-pipeline-grid{grid-template-columns:1fr}}
+/* Advanced analytics and resource audit — Phase 9 */
+.fl-audit-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:12px}.fl-audit-card{border:1px solid #34425e;background:#121b2c;border-radius:12px;padding:14px;min-width:0}.fl-audit-card b{display:block;font-size:14px;overflow-wrap:anywhere}.fl-audit-card strong{display:block;font-size:20px;margin:8px 0;overflow-wrap:anywhere}.fl-audit-card small{display:block;font-size:11px;color:#b0bed1}.fl-audit-track{height:7px;border-radius:8px;background:#29354b;overflow:hidden;margin:10px 0}.fl-audit-track span{display:block;height:100%;background:#75d8c4}.fl-audit-track.warn span{background:#f5bd66}.fl-audit-track.stop span{background:#ff858d}
+.fl-retention-chart{display:block;width:100%;max-height:240px;background:#101827;border:1px solid #34425e;border-radius:10px;margin-top:10px}.fl-retention-toolbar{display:flex;gap:8px;flex-wrap:wrap}.fl-retention-toolbar select{flex:1;min-width:160px}.fl-retention-toolbar button{min-height:42px}
+@media(max-width:760px){.fl-audit-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:440px){.fl-audit-grid{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
@@ -1131,7 +1135,7 @@ textarea{line-height:1.65}
      </section>
      <section class="youtube-analytics-card" style="margin-top:14px" aria-labelledby="performanceLearningTitle">
       <div class="cc-head"><div><span class="content-label">AUDIENCE LEARNING</span><h4 id="performanceLearningTitle" style="margin:6px 0">Performance feedback</h4><p class="muted" style="font-size:11px">Compare reported watch metrics. Suggested experiments require review; no automatic changes to production.</p></div><button class="secondary" id="loadPerformanceLearning" type="button">Analyze watch metrics</button></div>
-      <p class="muted" id="performanceLearningNotice" role="status" aria-live="polite">Not requested.</p><div id="performanceLearningResults"></div><section class="cc-card" style="margin-top:12px"><h4>Connected channel overview</h4><p class="muted">Shared account-level AI limits; no additional allowance per channel.</p><div id="multiChannelSummary"></div></section>
+      <p class="muted" id="performanceLearningNotice" role="status" aria-live="polite">Not requested.</p><div id="performanceLearningResults"></div><section class="fl-pipeline" aria-labelledby="flRetentionTitle"><h4 id="flRetentionTitle">Audience retention curve</h4><p class="muted">Select one eligible video after loading watch metrics. Makes a separate YouTube report request.</p><div class="fl-retention-toolbar"><select id="flRetentionVideo" aria-label="Retention video"><option value="">Analyze watch metrics first</option></select><button class="secondary" type="button" id="flRetentionLoad">Inspect retention</button></div><p class="muted" id="flRetentionNotice" role="status" aria-live="polite">No retention curve requested.</p><div id="flRetentionChart"></div></section><section class="cc-card" style="margin-top:12px"><h4>Connected channel overview</h4><p class="muted">Shared account-level AI limits; no additional allowance per channel.</p><div id="multiChannelSummary"></div></section>
       <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px"><button class="secondary" id="saveLearningSnapshot" type="button">Collect &amp; save watch report</button><button class="secondary" id="refreshLearningHistory" type="button">Refresh history</button></div>
       <section class="fl-learn-workspace" aria-labelledby="flLearnHeading">
  <div class="fl-learn-heading"><div><span class="content-label">SELF-LEARNING · EVIDENCE CENTER</span><h4 id="flLearnHeading">Strategy workspace</h4><p>Real channel evidence, controlled experiments and weekly review readiness.</p></div><span class="status">Review only</span></div>
@@ -1276,7 +1280,7 @@ textarea{line-height:1.65}
     </div>
     <div id="cfCreditDetails" class="admin-audit-list"><div class="empty">Press Check now to retrieve billing data.</div></div>
     <div id="cfNeuronSummary" class="cf-neuron-summary"><div class="empty">Check Cloudflare usage to load any reported Neurons data.</div></div>
-    <div id="cfUsageServices" class="admin-audit-list"></div>
+    <div id="cfUsageServices" class="admin-audit-list"></div><section class="fl-pipeline" aria-labelledby="flResourceTitle"><div class="fl-office-top"><div><span class="content-label">ACCOUNT RESOURCE AUDIT</span><h3 id="flResourceTitle">Production resource headroom</h3><p>Conservative production thresholds, not Cloudflare's billed usage or a complete release authorization.</p></div><button class="secondary" type="button" id="flResourceRefresh">Check resources</button></div><p class="muted" id="flResourceNotice" role="status" aria-live="polite">Not checked. Manual audit only.</p><div class="fl-audit-grid" id="flResourceGrid"></div></section>
    </div>
    <div class="content-card ai-usage-panel">
     <div class="admin-toolbar ai-usage-toolbar">
@@ -2497,7 +2501,54 @@ $("flLearnPreview")?.addEventListener("click",async()=>{
 $("flLearnFactor")?.addEventListener("change",()=>{flLearnPreviewEpoch++;$("flLearnPlan").textContent="";});
 $("analyticsConnection")?.addEventListener("change",()=>{flLearnPreviewEpoch++;$("flLearnPlan").textContent="";renderFlLearnWatch(null);renderFlLearnHistory(null);});
 
+function flResourceMetrics(a){
+ const sum=(m,key)=>m?.success===true&&Array.isArray(m.rows)&&m.rows.length<100&&m.rows.every(r=>typeof r?.sum?.[key]==="number"&&Number.isFinite(r.sum[key])&&r.sum[key]>=0)?m.rows.reduce((n,r)=>n+r.sum[key],0):null;
+ const st=a?.r2_storage?.result,parts=[st?.standard?.published,st?.standard?.uploaded,st?.infrequentAccess?.published,st?.infrequentAccess?.uploaded],ok=a?.r2_storage?.success===true&&parts.every(p=>p&&["payloadSize","metadataSize"].every(k=>typeof p[k]==="number"&&Number.isFinite(p[k])&&p[k]>=0));
+ const bytes=ok?parts.reduce((n,p)=>n+p.payloadSize+p.metadataSize,0):null,ia=ok?parts.slice(2).reduce((n,p)=>n+p.payloadSize+p.metadataSize,0):null;
+ const metrics=[["R2 storage",bytes,7000000000,"bytes"],["R2 monthly operations",sum(a?.r2_month_operations,"requests"),700000,"count"],["Workers daily requests",sum(a?.workers_daily,"requests"),70000,"count"],["D1 daily rows read",sum(a?.d1_daily,"rowsRead"),3500000,"count"],["D1 daily rows written",sum(a?.d1_daily,"rowsWritten"),70000,"count"],["Queue daily operations",sum(a?.queues_daily,"billableOperations"),7000,"count"]];
+ const complete=a?.ok===true&&metrics.every(m=>Number.isFinite(m[1]))&&Number.isFinite(ia);
+ const within=complete&&metrics.every(m=>m[1]<m[2])&&ia===0;
+ return {metrics,complete,within,ia,storage_source:a?.r2_storage?.source==="cloudflare_account_connector"?"Short-lived connector snapshot":a?.r2_storage?.success===true?"Direct account metrics":"Unavailable"};
+}
+let flResourceEpoch=0;
+$("flResourceRefresh")?.addEventListener("click",async()=>{
+ if(currentUser?.role!=="admin")return;
+ const b=$("flResourceRefresh"),notice=$("flResourceNotice"),host=$("flResourceGrid"),epoch=++flResourceEpoch,session=token;b.disabled=true;host.textContent="";notice.textContent="Checking account resource evidence…";
+ try{
+  const a=await api("/api/admin/production-resource-audit");if(epoch!==flResourceEpoch||session!==token||currentUser?.role!=="admin")return;
+  const d=flResourceMetrics(a),fmt=(v,u)=>v===null||!Number.isFinite(v)?"Unavailable":u==="bytes"?(v/1000000000).toFixed(3)+" GB":v.toLocaleString();
+  host.innerHTML=d.metrics.map(([label,value,cap,unit])=>{const pct=Number.isFinite(value)?Math.min(100,value/cap*100):null;return '<article class="fl-audit-card"><b>'+escapeHtml(label)+'</b><strong>'+fmt(value,unit)+'</strong><small>Production threshold '+fmt(cap,unit)+'</small>'+(pct===null?'':'<div class="fl-audit-track '+(pct>=100?"stop":pct>=80?"warn":"")+'" role="progressbar" aria-label="'+escapeHtml(label)+'" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+Math.round(pct)+'"><span style="width:'+pct.toFixed(2)+'%"></span></div>')+'</article>';}).join("");
+  notice.textContent=(d.within?"Reported resources below thresholds.":d.complete?"Threshold or storage-class restriction reached.":"Incomplete resource evidence; production safety cannot be confirmed.")+" R2 source: "+d.storage_source+" · Infrequent access: "+fmt(d.ia,"bytes")+" · Checked "+(a.checked_at||"unknown")+". Billing, plan, AI quota and other gates remain separate.";
+ }catch(error){if(epoch===flResourceEpoch&&session===token)notice.textContent=error.message||"Resource audit unavailable.";}finally{b.disabled=false;}
+});
+function flRetentionPoints(curve){
+ if(!Array.isArray(curve)||curve.length!==100)return null;
+ if(!curve.every((p,i)=>typeof p?.elapsed_ratio==="number"&&Math.abs(p.elapsed_ratio-(i+1)/100)<0.00001&&typeof p.watch_ratio==="number"&&Number.isFinite(p.watch_ratio)&&p.watch_ratio>=0))return null;
+ return curve.map(p=>p.watch_ratio);
+}
+let flRetentionEpoch=0;
+function resetFlRetention(report){
+ const select=$("flRetentionVideo");if(!select)return;flRetentionEpoch++;
+ const rows=Array.isArray(report?.videos)?report.videos.filter(v=>typeof v.video_id==="string"&&/^[A-Za-z0-9_-]{11}$/.test(v.video_id)&&Number.isFinite(v.duration_seconds)&&v.duration_seconds>=15&&v.duration_seconds<=60&&Number.isFinite(v.engaged_views)&&v.engaged_views>=100):[];
+ select.innerHTML='<option value="">'+(rows.length?"Select a video":"No eligible videos")+'</option>'+rows.map(v=>'<option value="'+escapeHtml(v.video_id)+'">'+escapeHtml(v.title||v.video_id)+'</option>').join("");
+ $("flRetentionChart").textContent="";$("flRetentionNotice").textContent="No retention curve requested.";
+}
+$("flRetentionVideo")?.addEventListener("change",()=>{flRetentionEpoch++;$("flRetentionChart").textContent="";$("flRetentionNotice").textContent="Select Inspect retention to request a report.";});
+$("flRetentionLoad")?.addEventListener("click",async()=>{
+ const id=$("flRetentionVideo").value,b=$("flRetentionLoad"),host=$("flRetentionChart"),notice=$("flRetentionNotice"),epoch=++flRetentionEpoch,session=token,channel=$("analyticsConnection")?.value,range=$("youtubeAnalyticsRange")?.value||"28d";
+ host.textContent="";if(!/^[A-Za-z0-9_-]{11}$/.test(id)){notice.textContent="Choose an eligible video first.";return;}b.disabled=true;notice.textContent="Requesting retention report…";
+ try{
+ const d=await api("/api/publishing/youtube/analytics?range="+encodeURIComponent(range)+"&retention_video="+encodeURIComponent(id)+analyticsChannelQuery("&"));
+ if(epoch!==flRetentionEpoch||session!==token||channel!==$("analyticsConnection")?.value||range!==($("youtubeAnalyticsRange")?.value||"28d"))return;
+ const r=d.audience_retention,values=flRetentionPoints(r?.curve);if(r?.available!==true||r.video_id!==id||!values){notice.textContent=r?.reason||"Complete retention curve unavailable.";return;}
+ const max=Math.max(1,...values),pts=values.map((v,i)=>[24+i/99*592,16+146*(1-v/max)]),line=pts.map(p=>p.map(n=>n.toFixed(2)).join(",")).join(" ");
+ host.innerHTML='<svg class="fl-retention-chart" viewBox="0 0 640 192" role="img" aria-label="Reported audience watch ratio by normalized video segment"><line x1="24" y1="162" x2="616" y2="162" stroke="#526078"/><polyline points="'+line+'" fill="none" stroke="#a99bf8" stroke-width="3" stroke-linejoin="round"/><text x="24" y="12" fill="currentColor" font-size="10">'+(max*100).toFixed(1)+'% peak scale</text><text x="24" y="182" fill="currentColor" font-size="10">1%</text><text x="616" y="182" fill="currentColor" text-anchor="end" font-size="10">100% elapsed</text></svg><p class="muted">Opening change: '+flLearnMetric(r.opening?.change_pp," pp")+' · Near '+flLearnMetric(r.opening?.near_three_seconds,"s")+'</p>'+(Array.isArray(r.largest_decreases)?r.largest_decreases.map(x=>'<div class="cc-row"><span>'+flLearnMetric(x.from_seconds,"s")+' – '+flLearnMetric(x.to_seconds,"s")+'</span><strong>'+flLearnMetric(x.watch_ratio_change_pp," pp")+'</strong></div>').join(""):"")+'<p class="muted">'+escapeHtml(r.limitations||"")+'</p>';
+ notice.textContent="100 reported segments · aggregate watch ratio, not individual exits.";
+ }catch(error){if(epoch===flRetentionEpoch&&session===token)notice.textContent=error.message||"Retention unavailable.";}finally{b.disabled=false;}
+});
+
 function renderPerformanceLearning(report){
+ resetFlRetention(report);
  renderFlLearnWatch(report);
  const host=$("performanceLearningResults"),notice=$("performanceLearningNotice");if(!host||!notice)return;
  host.textContent="";
@@ -3345,7 +3396,7 @@ $("passwordForm").addEventListener("submit",async(event)=>{
  finally{button.disabled=false;button.textContent="Update password";}
 });
 $("logoutBtn").addEventListener("click", async () => {
- closeFlMedia();flPipelineEpoch++;
+ closeFlMedia();flPipelineEpoch++;flResourceEpoch++;flRetentionEpoch++;
  try { await api("/api/auth/logout", { method: "POST" }); } catch {}
  token = ""; localStorage.removeItem("facelesslab_token"); currentUser = null;
  $("appScreen").classList.add("hidden"); $("authScreen").classList.remove("hidden"); $("authForm").reset(); setAuthMode("login");
