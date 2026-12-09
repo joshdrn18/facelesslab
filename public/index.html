@@ -1041,6 +1041,18 @@ textarea{line-height:1.65}
 .fl-learn-band{border:1px solid #303a50;background:#131a28;padding:12px;border-radius:10px;min-width:0}.fl-learn-band b{font-size:13px}.fl-learn-band p{margin:5px 0;color:#b4bfd2}.fl-learn-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.fl-learn-actions select{width:auto;max-width:100%;min-width:0}.fl-learn-actions button{min-height:42px}.fl-learn-plan{margin-top:12px;display:grid;gap:8px}.fl-learn-plan:empty{display:none}.fl-learn-plan-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;border-bottom:1px solid #2b3549;padding:7px 0}.fl-learn-plan-row b{min-width:70px}.fl-learn-plan-row span{background:#222d43;border:1px solid #3c4760;border-radius:7px;padding:5px 8px;font-size:11px}.fl-learn-workspace :focus-visible{outline:2px solid #a18aff;outline-offset:3px}
 @media(max-width:720px){.fl-learn-grid,.fl-learn-group{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:420px){.fl-learn-grid,.fl-learn-group{grid-template-columns:minmax(0,1fr)}.fl-learn-actions>*{width:100%!important}.fl-learn-workspace{padding:12px}}
+/* Phase 9 Office Overview: compact command surface with explicit evidence scope. */
+.fl-office{display:none;margin:0 0 22px;min-width:0}.main[data-view="overview"] .fl-office{display:block}
+.main[data-view="overview"] #mainWorkspace,.main[data-view="overview"] #projects{display:none!important}
+.fl-office-shell{padding:clamp(16px,3vw,28px);border:1px solid #34415d;background:linear-gradient(130deg,#1b2339,#131b2b 65%,#111827);border-radius:20px}
+.fl-office-top{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap}.fl-office-top h2{font-size:clamp(20px,3vw,29px);margin:7px 0;letter-spacing:-.7px}.fl-office-top p{margin:0;font-size:12px;color:#b0bdd3}
+.fl-office-toolbar{display:flex;gap:8px;flex-wrap:wrap}.fl-office-toolbar button{min-height:42px}
+.fl-office-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:20px}.fl-office-stat{min-width:0;padding:16px;border:1px solid #35425c;background:#101827;border-radius:13px}
+.fl-office-stat span,.fl-office-stat small{display:block;color:#abb9d0;font-size:11px}.fl-office-stat strong{font-size:clamp(21px,3vw,29px);display:block;line-height:1.2;margin:8px 0;overflow-wrap:anywhere}.fl-office-section{margin:20px 0 0}.fl-office-section h3{margin:0 0 4px;font-size:16px}.fl-office-section>p{margin:0 0 12px;color:#aebbd2;font-size:12px}
+.fl-office-depts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.fl-office-dept{min-width:0;text-align:left;border:1px solid #34425e;background:#121b2c;border-radius:13px;padding:15px;color:#eff4ff;display:flex;flex-direction:column;gap:6px;transition:border-color .16s,background .16s}.fl-office-dept:hover{border-color:#a18aff;background:#1d2941}.fl-office-dept small{color:#aebbd2;font-size:11px}.fl-office-dept b{font-size:14px}.fl-office-dept .fl-office-step{color:#a9a0f6;font-size:10px;letter-spacing:1.2px;font-weight:700}.fl-office-dept .fl-office-dept-count{font-variant-numeric:tabular-nums;color:#a3ded2;margin-top:4px;font-size:12px}
+.fl-office-recent{display:grid;gap:7px}.fl-office-project{display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0;padding:12px 14px;background:#101827;border:1px solid #34425e;border-radius:10px}.fl-office-project>div{min-width:0}.fl-office-project b{display:block;overflow-wrap:anywhere}.fl-office-project small{color:#aebbd2;font-size:11px}.fl-office-project .secondary{flex-shrink:0;min-height:40px}.fl-office :focus-visible{outline:2px solid #a18aff;outline-offset:3px}
+@media(max-width:800px){.fl-office-depts{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:500px){.fl-office-metrics,.fl-office-depts{grid-template-columns:minmax(0,1fr)}.fl-office-project{align-items:flex-start;flex-wrap:wrap}.fl-office-toolbar{width:100%}.fl-office-toolbar button{flex:1}}
+@media(prefers-reduced-motion:reduce){.fl-office-dept{transition:none}}
 </style>
 </head>
 <body>
@@ -1062,9 +1074,18 @@ textarea{line-height:1.65}
  <aside class="side"><div class="brand"><div class="logo"><img src="/logo.svg" alt="FacelessLab logo"></div>FacelessLab</div><div class="navlabel">WORKSPACE</div><nav class="nav"><a class="active" href="#overview" data-view="overview"><span class="ico">▦</span>Overview</a><a href="#create" data-view="create"><span class="ico">✦</span>Create video</a><a href="#projects" data-view="projects"><span class="ico">▤</span>My projects</a><a href="#library" data-view="library"><span class="ico">▣</span>Rendered videos</a><a href="#publishing" data-view="publishing"><span class="ico">↗</span>Publishing</a><a href="#toolkit" data-view="toolkit"><span class="ico">✧</span>Creator toolkit</a><a href="#admin" data-view="admin" id="adminNav" style="display:none"><span class="ico">⚙</span>Admin panel</a></nav><div class="navlabel">ACCOUNT</div><nav class="nav"><a href="#profile" data-view="profile"><span class="ico">◉</span>Profile settings</a><a href="#billing" data-view="billing"><span class="ico">◈</span>Points & billing</a></nav><div class="sidebottom">FacelessLab · CREATOR WORKSPACE</div></aside>
  <main class="main">
   <header class="top"><div class="top-heading"><div class="top-kicker"><span class="eyebrow" id="pageEyebrow">FACELessLAB STUDIO</span><span class="top-separator">/</span><span class="top-context" id="pageContext">OVERVIEW</span></div><h1 id="pageTitle">Overview</h1><p class="sub" id="pageSubtitle">Your creative workspace at a glance.</p></div><div class="userbox"><div class="user-meta"><div class="user-identity"><b id="userName">Creator</b><span class="role-pill" id="userRolePill">MEMBER</span></div><div class="muted user-email" id="userEmail"></div><button id="systemHealth" class="health-pill health-pill-button" type="button" title="Click to check service status" aria-live="polite"><span></span>Checking core systems…</button></div><button class="avatar avatar-button" id="avatar" type="button" title="Open profile settings" aria-label="Open profile settings">FL</button><button class="secondary" id="logoutBtn">Log out</button></div></header>
-  <section class="hero" id="overviewHero"><div><div class="eyebrow">CREATE WITHOUT A CAMERA</div><h2>Your next video starts with an idea.</h2><p>Generate scripts, voiceovers, visuals and subtitles in one workflow.</p></div><button class="primary" onclick="document.querySelector('#topic').focus()">＋ Create a video</button></section>
-  <section class="stats"><div class="stat"><span>Total projects</span><strong id="projectCount">0</strong></div><div class="stat"><span>Videos generated</span><strong id="videoCount">0</strong></div><div class="stat" id="points"><span>Available points</span><strong id="pointsBalance">0</strong></div></section>
-  <div class="workspace" id="mainWorkspace">
+  <section class="hero" id="overviewHero"><div><div class="eyebrow">CREATE WITHOUT A CAMERA</div><h2>Your next video starts with an idea.</h2><p>Generate scripts, voiceovers, visuals and subtitles in one workflow.</p></div><button class="primary" onclick="navigateTo('create');document.querySelector('#topic').focus()">＋ Create a video</button></section>
+  <section class="stats"><div class="stat"><span>Returned projects</span><strong id="projectCount">—</strong></div><div class="stat"><span>Completed project records</span><strong id="videoCount">—</strong></div><div class="stat" id="points"><span>Available points</span><strong id="pointsBalance">0</strong></div></section>
+  <section class="fl-office" id="flOffice" aria-labelledby="flOfficeTitle">
+ <div class="fl-office-shell">
+  <div class="fl-office-top"><div><span class="content-label">AI OFFICE · PRODUCTION HQ</span><h2 id="flOfficeTitle">Your production floor</h2><p id="flOfficeScope" role="status">Load the saved project inventory. No inference runs on refresh.</p></div><div class="fl-office-toolbar"><button class="secondary" id="flOfficeRefresh" type="button">↻ Refresh</button><button class="primary" type="button" onclick="navigateTo('create')">＋ New video</button></div></div>
+  <div class="fl-office-metrics" id="flOfficeMetrics" aria-live="polite"></div>
+  <div class="fl-office-section"><h3>Departments</h3><p>Open each workspace. Project completion does not mean a rendered or published video.</p><div class="fl-office-depts" id="flOfficeDepartments"></div></div>
+  <div class="fl-office-section"><h3>Recent projects</h3><p>Saved project records, newest first.</p><div class="fl-office-recent" id="flOfficeRecent"></div></div>
+  <div class="fl-office-section fl-office-toolbar"><button class="secondary" type="button" onclick="navigateTo('projects')">All projects</button><button class="secondary" type="button" onclick="navigateTo('library')">Video library</button><button class="secondary" type="button" onclick="navigateTo('publishing')">Publishing &amp; analytics</button><button class="secondary hidden" id="flOfficeAdmin" type="button" onclick="navigateTo('admin')">Admin controls</button></div>
+ </div>
+</section>
+<div class="workspace" id="mainWorkspace">
    <section class="panel" id="createPanel"><h3>Start a new video</h3><p>Describe the video you want to make. Your idea will be saved as a project.</p>
     <form id="createForm"><label class="field" for="topic">Video topic or idea</label><textarea id="topic" maxlength="5000" placeholder="Example: 5 mysterious places on Earth that scientists still can't explain..." required></textarea>
      <div class="two"><div><label class="field" for="language">Language</label><select id="language"><option value="en" selected>English</option></select></div><div><label class="field" for="duration">Target duration</label><select id="duration"><option value="30">30 seconds</option><option value="45" selected>45 seconds</option><option value="60">60 seconds</option></select></div></div>
@@ -1793,6 +1814,7 @@ async function checkCoreHealth(){
 
 function showApp(user, points) {
  currentUser = user;
+ renderFlOffice(null);
  $("authScreen").classList.add("hidden");
  $("appScreen").classList.remove("hidden");
  const name = user.display_name || user.email.split("@")[0];
@@ -1846,17 +1868,48 @@ $("removeProfilePhoto").addEventListener("click",async()=>{
   const result=await api("/api/profile/avatar",{method:"DELETE"});resetProfileAvatar();notice.style.color="#8fe0c4";notice.textContent=result.message||"Profile photo removed.";
  }catch(error){notice.textContent=error.message||"Could not remove profile photo.";}
 });
+// Overview uses only already-fetched owned project rows; never starts a job.
+function flOfficeInventory(rows){
+ if(!Array.isArray(rows))return null;
+ const valid=rows.filter(p=>p&&typeof p.id==="string"&&/^[a-f0-9-]{36}$/i.test(p.id));
+ const counts={draft:0,queued:0,processing:0,completed:0,failed:0,unknown:0};
+ for(const p of valid){const status=String(p.status||"");counts[Object.hasOwn(counts,status)?status:"unknown"]++;}
+ return {counts,total:valid.length,truncated:rows.length>=100,invalid:rows.length-valid.length,recent:valid.slice().sort((a,b)=>Number(b.created_at||0)-Number(a.created_at||0)).slice(0,5)};
+}
+function renderFlOffice(rows){
+ const host=$("flOfficeMetrics"),scope=$("flOfficeScope"),departments=$("flOfficeDepartments"),recent=$("flOfficeRecent");if(!host||!scope||!departments||!recent)return;
+ const d=flOfficeInventory(rows),num=v=>typeof v==="number"?String(v):"—";
+ const card=(label,value,note)=>'<article class="fl-office-stat"><span>'+escapeHtml(label)+'</span><strong>'+escapeHtml(value)+'</strong><small>'+escapeHtml(note)+'</small></article>';
+ host.innerHTML=card("Saved projects",num(d?.total),"Returned inventory")+card("In queue / processing",num(d?d.counts.queued+d.counts.processing:null),"Project status, not live worker status")+card("Needs attention",num(d?.counts.failed),"Failed projects");
+ scope.textContent=d?(d.truncated?"Showing up to 100 returned projects; total inventory may be larger.":d.invalid?"Some invalid project records excluded.":"Saved project inventory loaded.")+" No inference or publish action.":"Project inventory unavailable or not loaded.";
+ const depts=[["01","Research & ideas","Content intelligence and toolkit","toolkit"],["02","Script studio","Saved scripts and scene plans","projects"],["03","Voice studio","Narration workflow","projects"],["04","Visual & subtitles","Scene assets and caption workspace","projects"],["05","Video editing","Rendered MP4 and backup library","library"],["06","Distribution","Publishing and analytics","publishing"]];
+ departments.innerHTML=depts.map(([n,title,desc,view])=>'<button class="fl-office-dept" type="button" data-office-view="'+view+'"><span class="fl-office-step">DEPARTMENT '+n+'</span><b>'+escapeHtml(title)+'</b><small>'+escapeHtml(desc)+'</small><span class="fl-office-dept-count">'+(n==="02"&&d?d.counts.completed+" completed project records":"Open workspace")+'</span></button>').join("");
+ recent.innerHTML=!d?'<p class="muted">Project inventory unavailable.</p>':d.recent.length?d.recent.map(p=>'<article class="fl-office-project"><div><b>'+escapeHtml(p.title||"Untitled project")+'</b><small>'+escapeHtml(String(p.status||"Unknown").replaceAll("_"," "))+' · '+(Number(p.episode_number)>0?"Episode "+Number(p.episode_number):"Project")+'</small></div><button class="secondary" type="button" data-office-project="'+escapeHtml(p.id)+'">Open project</button></article>').join(""):'<p class="muted">No saved projects yet. Create your first project to begin.</p>';
+ $("flOfficeAdmin")?.classList.toggle("hidden",currentUser?.role!=="admin");
+}
+$("flOffice")?.addEventListener("click",event=>{
+ const nav=event.target.closest("[data-office-view]"),project=event.target.closest("[data-office-project]");
+ if(nav){navigateTo(nav.dataset.officeView);return;}
+ if(project&&/^[a-f0-9-]{36}$/i.test(project.dataset.officeProject)){navigateTo("projects");const input=$("projectSearch");if(input){input.value="";renderProjectList();}const el=$("script-btn-"+project.dataset.officeProject);el?.scrollIntoView({block:"center"});el?.focus();}
+});
+let flOfficeRefreshEpoch=0;
+$("flOfficeRefresh")?.addEventListener("click",async()=>{
+ const b=$("flOfficeRefresh"),epoch=++flOfficeRefreshEpoch,session=token;b.disabled=true;
+ try{const d=await api("/api/projects");if(epoch===flOfficeRefreshEpoch&&session===token)renderFlOffice(d.projects);}catch{if(epoch===flOfficeRefreshEpoch&&session===token)renderFlOffice(null);}finally{b.disabled=false;}
+});
+
 async function refreshProjects() {
  try {
   const data = await api("/api/projects");
   cachedProjects = data.projects || [];
+  renderFlOffice(data.projects);
   $("projectCount").textContent = cachedProjects.length;
   $("videoCount").textContent = cachedProjects.filter(p => p.status === "completed").length;
   $("billingProjects").textContent = cachedProjects.length;
   $("billingVideos").textContent = cachedProjects.filter(p => p.status === "completed").length;
   renderProjectList();
   await Promise.all(cachedProjects.map(p => loadSavedScript(p.id)));
- } catch (error) { $("projectList").innerHTML = '<div class="empty">' + escapeHtml(error.message) + '</div>'; }
+ } catch (error) { renderFlOffice(null); $("projectList").innerHTML = '<div class="empty">' + escapeHtml(error.message) + '</div>'; }
 }
 function renderProjectList() {
  const query = ($("projectSearch")?.value || "").trim().toLowerCase();
