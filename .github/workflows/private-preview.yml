@@ -32,3 +32,5 @@ jobs:
           FACELESSLAB_PILOT_ONLY: 'true'
           FACELESSLAB_PREVIEW_EPISODE: '24'
         run: node scripts/auto-produce.mjs
+
+# Explicit run: authorized private Part 24 visual review; no publication.
