@@ -1,5 +1,5 @@
 import { publishingWindow } from './publishing-window.mjs';
-import { inspectSavedAssets, validateProductionQuality, seriesEpisode, selectSavedSeriesEpisode, validatePublicPublishingHealth, inspectPublishingSlot, readBoundedMedia, resolveRunnerAuthorization, validateCheckpointDownload, validateCheckpointPresence } from './production-coordinator.mjs';
+import { inspectSavedAssets, validateProductionQuality, seriesEpisode, selectSavedSeriesEpisode, validatePublicPublishingHealth, inspectPublishingSlot, readBoundedMedia, resolveRunnerAuthorization, validateCheckpointDownload, validateCheckpointPresence, sumVerifiedResourceMetric, inspectResourceEvidence } from './production-coordinator.mjs';
 import { renderSavedEpisode, RENDER_PROFILE } from './render-saved-episode.mjs';
 import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -67,11 +67,7 @@ async function runResourcePreflight(){
   let resourceAudit;
   try{resourceAudit=await api('/api/admin/production-resource-audit');}
   catch(error){resourceAudit={ok:false,error:String(error.message||error)};}
-  const sumMetric=(metric,key)=>{
-   if(metric?.success!==true||!Array.isArray(metric.rows))return null;
-   if(metric.rows.some(row=>typeof row.sum?.[key]!=='number'||!Number.isFinite(row.sum[key])||row.sum[key]<0))return null;
-   return metric.rows.reduce((total,row)=>total+row.sum[key],0);
-  };
+  const sumMetric=sumVerifiedResourceMetric;
   const s2=resourceAudit.r2_storage?.result;
   const byteFields=['payloadSize','metadataSize'];
   const buckets=[s2?.standard?.published,s2?.standard?.uploaded,s2?.infrequentAccess?.published,s2?.infrequentAccess?.uploaded];
@@ -83,8 +79,9 @@ async function runResourcePreflight(){
   const planSafe=subs.success===true&&plans.length===1&&plans[0].name==='R2 Paid'&&plans[0].price===0;
   const limits={r2StorageBytes:7000000000,r2MonthlyOperations:700000,workersRequests:70000,d1RowsRead:3500000,d1RowsWritten:70000,queueOperations:7000};
   const headroomSafe=Object.entries(limits).every(([key,max])=>Number.isFinite(metrics[key])&&metrics[key]<max)&&metrics.r2InfrequentBytes===0;
-  console.log('Production resource preflight: '+JSON.stringify({metrics,limits,metricErrors,planSafe,headroomSafe,checkedAt:resourceAudit.checked_at||null}));
-  if(mode==='public'&&(!planSafe||!headroomSafe||resourceAudit.ok!==true))throw Error('Production resource audit incomplete or safety buffer reached; no production started');
+  const evidence=inspectResourceEvidence(b,resourceAudit);
+  console.log('Production resource preflight: '+JSON.stringify({metrics,limits,metricErrors,planSafe,headroomSafe,evidence,checkedAt:resourceAudit.checked_at||null}));
+  if(mode==='public'&&(!planSafe||!headroomSafe||!evidence.accepted||resourceAudit.ok!==true))throw Error('Production resource audit incomplete or safety buffer reached; no production started');
   if(mode==='public'&&(!summary.billingAvailable||!summary.aiAnalyticsAvailable||!Number.isSafeInteger(summary.billingRecords)||summary.billingRecords<=0||summary.billedCost!==0||!Number.isFinite(summary.neurons)||summary.neurons<0||summary.neurons>=6000))throw new Error('Budget data unavailable or safety threshold reached; production blocked');
  }
 try{

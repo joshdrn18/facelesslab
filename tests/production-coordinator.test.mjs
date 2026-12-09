@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {inspectSavedAssets,validateProductionQuality,selectSavedSeriesEpisode,seriesEpisode,validatePublicPublishingHealth,inspectPublishingSlot,readBoundedMedia,planProductionBuffer,resolveRunnerAuthorization,inspectIntegratedReadiness,validateCheckpointDownload,validateCheckpointPresence} from '../scripts/production-coordinator.mjs';
+import {inspectSavedAssets,validateProductionQuality,selectSavedSeriesEpisode,seriesEpisode,validatePublicPublishingHealth,inspectPublishingSlot,readBoundedMedia,planProductionBuffer,resolveRunnerAuthorization,inspectIntegratedReadiness,validateCheckpointDownload,validateCheckpointPresence,sumVerifiedResourceMetric,inspectResourceEvidence} from '../scripts/production-coordinator.mjs';
 const id=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
 function fixture(){
  return [{status:'completed',generation_id:id(1),script:{scenes:[{scene:2},{scene:1}]}},{status:'completed',generation_id:id(2),voice:{generation_id:id(2),bytes:1024}},{visuals:[{scene_number:1,generation_id:id(3),bytes:2048},{scene_number:2,generation_id:id(4),bytes:2048}]},{generation_id:id(5),subtitles:{cues:[{start:0,end:2,text:'Original caption'}]}}];
@@ -170,4 +170,28 @@ test('final source and checkpoint gates occur before the single queue request',a
  const queue=source.indexOf("api('/api/publishing/jobs','POST'",final);
  assert.ok(checkpoint>=0&&final>checkpoint&&queue>final);
  assert.equal(source.split("api('/api/publishing/jobs','POST'").length,2);
+});
+
+import {inspectBilledCostEvidence} from '../src/index.js';
+
+test('raw billing evidence rejects missing, malformed, offsetting and tiny charges',()=>{
+ const row=BilledCost=>({BilledCost,BillingCurrency:'USD'});
+ assert.equal(inspectBilledCostEvidence([row('0.000'),row(0)]).all_zero,true);
+ for(const values of [[],[row(null)],[row('')],[row('invalid')],[row(false)],[row(0.00000001)],[row(1),row(-1)],[{BilledCost:0,BillingCurrency:'EUR'}],[{EffectiveCost:0,BillingCurrency:'USD'}]])assert.equal(inspectBilledCostEvidence(values).all_zero,false);
+});
+test('resource sum fails closed on empty, capped and malformed telemetry',()=>{
+ const metric=rows=>({success:true,rows});
+ assert.equal(sumVerifiedResourceMetric(metric([{sum:{requests:0}}]),'requests'),0);
+ assert.equal(sumVerifiedResourceMetric(metric([{sum:{requests:3}},{sum:{requests:5}}]),'requests'),8);
+ for(const rows of [[],Array(100).fill({sum:{requests:0}}),[null],[{sum:{requests:'0'}}],[{sum:{requests:-1}}],[{sum:{requests:Infinity}}]])assert.equal(sumVerifiedResourceMetric(metric(rows),'requests'),null);
+});
+test('resource evidence requires fresh timestamps, current AI day and explicit USD zero cost',()=>{
+ const now=Date.parse('2026-12-10T05:00:00Z'),at=new Date(now).toISOString(),bill={checked_at:at,billable_usage:{period_to:'2026-12-09T00:00:00Z',currency:'USD',record_count:1,cost_evidence:inspectBilledCostEvidence([{BilledCost:0,BillingCurrency:'USD'}])},ai_analytics:{checked_at:at,today:{date:'2026-12-10'},period_to:'2026-12-10'}},audit={checked_at:at,r2_storage:{source:'cloudflare_account_connector',checked_at:at}};
+ assert.equal(inspectResourceEvidence(bill,audit,now).accepted,true);
+ assert.equal(inspectResourceEvidence({...bill,checked_at:'2026-12-09T00:00:00Z'},audit,now).accepted,false);
+ assert.equal(inspectResourceEvidence({...bill,billable_usage:{...bill.billable_usage,cost_evidence:null}},audit,now).accepted,false);
+ assert.equal(inspectResourceEvidence({...bill,billable_usage:{...bill.billable_usage,period_to:'2026-12-01'}},audit,now).accepted,false);
+ assert.equal(inspectResourceEvidence({...bill,ai_analytics:{...bill.ai_analytics,period_to:'2026-12-09'}},audit,now).accepted,false);
+ assert.equal(inspectResourceEvidence(bill,{...audit,r2_storage:{...audit.r2_storage,checked_at:'2026-12-10T03:00:00Z'}},now).accepted,false);
+ assert.equal(inspectResourceEvidence(bill,{...audit,checked_at:null},now).accepted,false);
 });

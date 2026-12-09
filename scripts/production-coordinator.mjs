@@ -169,3 +169,28 @@ export function validateCheckpointPresence(current,verified,{title,size,duration
  if(!current||!verified||current.id!==verified.id||current.title!==title||verified.title!==title||current.size!==size||verified.size!==size||Number(current.quality)!==720||Number(verified.quality)!==720||!Number.isFinite(duration)||!Number.isFinite(Number(current.duration))||!Number.isFinite(Number(verified.duration))||Math.abs(Number(current.duration)-duration)>0.01||Math.abs(Number(verified.duration)-duration)>0.01)throw Error('Verified checkpoint changed or disappeared; no upload queued');
  return true;
 }
+
+// Resource evidence is deliberately conservative. An empty adaptive result
+// may mean zero activity, but cannot establish verified usage for this gate.
+export function sumVerifiedResourceMetric(metric,key){
+ if(metric?.success!==true||!Array.isArray(metric.rows)||!metric.rows.length||metric.rows.length>=100)return null;
+ let total=0;
+ for(const row of metric.rows){
+  const value=row?.sum?.[key];
+  if(!Number.isFinite(value)||value<0)return null;
+  total+=value;
+  if(!Number.isFinite(total)||total>Number.MAX_SAFE_INTEGER)return null;
+ }
+ return total;
+}
+export function inspectResourceEvidence(billing,audit,now=Date.now()){
+ const reasons=[],fresh=(value,maxAge)=>{const t=typeof value==="string"?Date.parse(value):NaN;return Number.isFinite(t)&&t<=now+5000&&t>=now-maxAge;};
+ const today=new Date(now).toISOString().slice(0,10),bill=billing?.billable_usage,ai=billing?.ai_analytics,e=bill?.cost_evidence;
+ if(!fresh(billing?.checked_at,5*60000))reasons.push('billing_snapshot_stale');
+ if(!fresh(ai?.checked_at,5*60000)||ai?.today?.date!==today||ai?.period_to!==today)reasons.push('ai_snapshot_stale');
+ if(!fresh(bill?.period_to,3*86400000))reasons.push('billing_period_stale');
+ if(e?.profile!=='explicit-billed-cost-v3'||e.complete!==true||e.all_zero!==true||!Number.isSafeInteger(e.record_count)||e.record_count<=0||e.record_count!==bill?.record_count||e.invalid_records!==0||e.nonzero_records!==0||bill?.currency!=='USD')reasons.push('explicit_zero_cost_unverified');
+ if(!fresh(audit?.checked_at,5*60000))reasons.push('resource_snapshot_stale');
+ if(audit?.r2_storage?.source==='cloudflare_account_connector'&&!fresh(audit.r2_storage.checked_at,75*60000))reasons.push('r2_connector_snapshot_stale');
+ return {profile:'resource-evidence-v3',accepted:reasons.length===0,reasons};
+}

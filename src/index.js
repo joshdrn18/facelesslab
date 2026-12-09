@@ -2287,6 +2287,7 @@ async function handle(request, env) {
             period_from: periods[0] || null, period_to: periods[periods.length - 1] || null,
             currency: rows[0]?.BillingCurrency || "USD",
             total_billed_cost: Number(totalCost.toFixed(6)), record_count: rows.length,
+            cost_evidence: inspectBilledCostEvidence(billable.result),
             workers_ai_record_count: workersAiRecords.length,
             neuron_usage: {
               available: neuronRecords.length > 0,
@@ -2989,13 +2990,14 @@ async function handle(request, env) {
         if(tagBytes+cost>500)return json({ok:false,error:"Combined YouTube tags must be 500 characters or fewer."},400);
         seenTags.add(key);tags.push(tag);tagBytes+=cost;
       }
-      if(!/^[a-f0-9-]{36}$/i.test(backupId)||!["youtube","tiktok"].includes(platform)||!title)return json({ok:false,error:"Choose a cloud video, platform, and title."},400);
+      if(!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(backupId)||!["youtube","tiktok"].includes(platform)||!title)return json({ok:false,error:"Choose a cloud video, platform, and title."},400);
+      if(body?.privacy!==undefined&&!["public","unlisted","private"].includes(body.privacy))return json({ok:false,error:"Invalid video privacy setting."},400);
       const selected=await selectSocialConnection(env,user.id,platform,body?.connection_id);
       const connection=selected.connection;
       if(!connection)return json({ok:false,error:selected.error},409);
       if(!connection)return json({ok:false,error:"Connect your "+platform+" account before preparing a post."},409);
       const key="users/"+user.id+"/rendered-backups/"+backupId+".mp4",object=await env.MEDIA.head(key);
-      if(!object)return json({ok:false,error:"Cloud video not found. Upload or render a video backup first."},404);
+      if(!object||(object.customMetadata?.ownerId&&object.customMetadata.ownerId!==user.id))return json({ok:false,error:"Cloud video not found. Upload or render a video backup first."},404);
       const id=crypto.randomUUID();
       const scheduledAtRaw=body?.scheduled_at;
       const scheduledAt=scheduledAtRaw?Math.floor(new Date(scheduledAtRaw).getTime()/1000):null;
@@ -3088,15 +3090,22 @@ async function handle(request, env) {
       }
       return json({ ok: true, backup: { id, title, size: object.size, duration, quality } }, 201);
     }
-    const backupMatch = path.match(/^\/api\/video-backups\/([a-f0-9-]+)$/i);
+    const backupMatch = path.match(/^\/api\/video-backups\/([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i);
     if (backupMatch && method === "GET") {
       const key = "users/" + user.id + "/rendered-backups/" + backupMatch[1] + ".mp4";
       const object = await env.MEDIA.get(key);
-      if (!object) return json({ ok: false, error: "Cloud backup not found." }, 404);
+      if (!object||(object.customMetadata?.ownerId&&object.customMetadata.ownerId!==user.id)) return json({ ok: false, error: "Cloud backup not found." }, 404);
       return new Response(object.body, { headers: { "content-type": "video/mp4", "content-length": String(object.size), "content-disposition": "attachment; filename=facelesslab-video.mp4", "cache-control": "private, no-store", "x-video-title": encodeURIComponent(object.customMetadata?.title || "FacelessLab video"), "x-video-duration": String(object.customMetadata?.duration || 0), "x-video-quality": String(object.customMetadata?.quality || 0), "access-control-expose-headers": "x-video-title, x-video-duration, x-video-quality" } });
     }
     if (backupMatch && method === "DELETE") {
-      const key = "users/" + user.id + "/rendered-backups/" + backupMatch[1] + ".mp4";
+      const backupId=backupMatch[1],key = "users/" + user.id + "/rendered-backups/" + backupId + ".mp4";
+      // Preserve any media still referenced by a draft, queued submission,
+      // unresolved provider outcome, or retryable failed job. Published and
+      // cancelled records alone do not require retaining the original file.
+      const reference=await env.DB.prepare("SELECT id FROM publish_jobs WHERE user_id=? AND backup_id=? AND status IN ('draft','queued','uploading','processing','failed') LIMIT 1").bind(user.id,backupId).first();
+      if(reference)return json({ok:false,error:"Cloud backup is still referenced by an unfinished publishing job. Review the job before deleting its media."},409);
+      const object=await env.MEDIA.head(key);
+      if(!object||(object.customMetadata?.ownerId&&object.customMetadata.ownerId!==user.id))return json({ok:false,error:"Cloud backup not found."},404);
       await env.MEDIA.delete(key);
       return json({ ok: true });
     }
@@ -3895,8 +3904,18 @@ async function runScheduledMaintenance(env, scheduledTime) {
   }));
 }
 
+// Explicit billed-cost evidence: fallback estimates and rounded net totals
+// cannot establish that all observed charges are zero.
+function inspectBilledCostEvidence(rows){
+ const valid=v=>(typeof v==="number"||typeof v==="string"&&v.trim()!==""&&/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(v.trim()))&&Number.isFinite(Number(v));
+ const list=Array.isArray(rows)?rows:[];
+ const invalid=list.filter(r=>!valid(r?.BilledCost)||r?.BillingCurrency!=="USD").length;
+ const nonzero=list.filter(r=>valid(r?.BilledCost)&&Number(r.BilledCost)!==0).length;
+ return {profile:"explicit-billed-cost-v3",complete:list.length>0&&invalid===0,record_count:list.length,invalid_records:invalid,nonzero_records:nonzero,all_zero:list.length>0&&invalid===0&&nonzero===0};
+}
+
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, textBudgetPreflight, textFailureDisposition, claimScriptGeneration, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, editorialConcepts, calendarInput, titleAndSeriesPlan, previewEditorialCalendar, editorialStrategy, calendarReadiness, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, authorizedSeriesEpisode, verifySeriesContinuation, pilotDeadlineExpired, expireProtectedQueuedJobs, dailyProductionReport, commandCenterSnapshot, performanceFeedback, youtubeDurationSeconds, durationLearning, inspectAudienceRetention, publishingTimeLearning, previewControlledExperiment, evaluateControlledExperiment, learningWeeklyReport, learningHistoryComparison, adaptiveLearningStrategy, learningCycleStatus, saveLearningSnapshot, selectSocialConnection };
+export { inspectBilledCostEvidence, runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, textBudgetPreflight, textFailureDisposition, claimScriptGeneration, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, editorialConcepts, calendarInput, titleAndSeriesPlan, previewEditorialCalendar, editorialStrategy, calendarReadiness, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, authorizedSeriesEpisode, verifySeriesContinuation, pilotDeadlineExpired, expireProtectedQueuedJobs, dailyProductionReport, commandCenterSnapshot, performanceFeedback, youtubeDurationSeconds, durationLearning, inspectAudienceRetention, publishingTimeLearning, previewControlledExperiment, evaluateControlledExperiment, learningWeeklyReport, learningHistoryComparison, adaptiveLearningStrategy, learningCycleStatus, saveLearningSnapshot, selectSocialConnection };
 
 export default {
   async queue(batch, env) {
