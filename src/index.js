@@ -1053,12 +1053,25 @@ function previewEditorialCalendar(items,now=new Date(),days=7){
  return {profile:"editorial-calendar-preview-v1",timezone:"Asia/Jakarta",days,slots:proposals,series_review_required:drafts.filter(r=>/\b(?:part|episode|ep)\s*[-:#]?\s*\d+\b/i.test(r.topic)).map(r=>({id:r.id,topic:r.topic})),review_only:true,note:"Proposals use unoccupied editorial slots only. They do not reserve publishing jobs, generate content or modify existing schedules."};
 }
 
+async function dailyProductionReport(env,now=Date.now()){
+ const date=new Date(now+7*3600000).toISOString().slice(0,10);
+ const start=Math.floor(Date.parse(date+"T00:00:00+07:00")/1000),end=start+86400;
+ const query=async(sql)=>(await env.DB.prepare(sql).bind(start,end).all()).results||[];
+ const [stages,jobs]=await Promise.all([
+  query("SELECT stage,status,COUNT(*) AS count FROM generations WHERE created_at>=? AND created_at<? GROUP BY stage,status"),
+  query("SELECT platform,privacy,status,COUNT(*) AS count FROM publish_jobs WHERE COALESCE(scheduled_at,created_at)>=? AND COALESCE(scheduled_at,created_at)<? GROUP BY platform,privacy,status")
+ ]);
+ const target=2;
+ const publicConfirmed=jobs.filter(j=>j.platform==="youtube"&&j.privacy==="public"&&j.status==="published").reduce((n,j)=>n+Number(j.count),0);
+ return {profile:"daily-production-report-v1",date,timezone:"Asia/Jakarta",target_public_youtube:target,confirmed_public_jobs_for_day:publicConfirmed,remaining_target:Math.max(0,target-publicConfirmed),stages,jobs,source:"D1 current status of generations created and jobs scheduled (or created if unscheduled) during the WIB day",note:"Not a live YouTube check, historical event ledger, or proof of actual upload timestamp. No new provider requests."};
+}
+
 async function commandCenterSnapshot(env,now=Date.now()){
  const date=new Date(now).toISOString().slice(0,10),seconds=Math.floor(now/1000);
  const section=async fn=>{try{return {available:true,...await fn()};}catch{return {available:false};}};
  const all=async(sql,...args)=>(await env.DB.prepare(sql).bind(...args).all()).results||[];
  const first=async(sql,...args)=>await env.DB.prepare(sql).bind(...args).first();
- const [production,publishing,providers,budget,editorial]=await Promise.all([
+ const [production,publishing,providers,budget,editorial,daily_report]=await Promise.all([
   section(async()=>({stages:await all("SELECT stage,status,COUNT(*) AS count FROM generations WHERE created_at>=? GROUP BY stage,status",seconds-86400),schedules:await all("SELECT status,COUNT(*) AS count FROM production_schedules GROUP BY status"),recent_failures:await all("SELECT stage,COUNT(*) AS count FROM generations WHERE status='failed' AND updated_at>=? GROUP BY stage",seconds-86400)})),
   section(async()=>({statuses:await all("SELECT status,COUNT(*) AS count FROM publish_jobs GROUP BY status"),uncertain:Number((await first("SELECT COUNT(*) AS count FROM publish_jobs WHERE status='uploading' AND (provider_post_id IS NULL OR provider_post_id='')"))?.count||0),stalled:Number((await first("SELECT COUNT(*) AS count FROM publish_jobs WHERE status='queued' AND updated_at<=? AND (scheduled_at IS NULL OR scheduled_at<=?)",seconds-1800,seconds))?.count||0),next_scheduled_at:(await first("SELECT MIN(scheduled_at) AS next_at FROM publish_jobs WHERE status='queued' AND scheduled_at>?",seconds))?.next_at??null})),
   section(async()=>({items:await providerSnapshot(env,now)})),
@@ -1066,9 +1079,10 @@ async function commandCenterSnapshot(env,now=Date.now()){
    const [ai,text]=await Promise.all([first("SELECT analytics_neurons,faceless_requests,tts_characters,updated_at FROM ai_usage_daily_counters WHERE utc_date=?",date),first("SELECT requests,reserved_completion_tokens,updated_at FROM ai_text_daily_budget WHERE utc_date=?",date)]);
    return {utc_date:date,workers_ai:ai?{requests:Number(ai.faceless_requests),request_cap:FACELESSLAB_DAILY_AI_REQUEST_LIMIT,tts_characters:Number(ai.tts_characters),tts_cap:FACELESSLAB_DAILY_TTS_CHARACTER_LIMIT,guard_neurons:Math.ceil(Number(ai.analytics_neurons)+Number(ai.tts_characters)*FACELESSLAB_TTS_NEURONS_PER_CHARACTER),neuron_cap:FACELESSLAB_ACCOUNT_NEURON_SOFT_STOP,recorded_at:ai.updated_at}:null,text_ai:text?{requests:Number(text.requests),request_cap:TEXT_DAILY_REQUEST_CAP,completion_tokens:Number(text.reserved_completion_tokens),token_cap:TEXT_DAILY_COMPLETION_CAP,recorded_at:text.updated_at}:null};
   }),
-  section(async()=>({statuses:await all("SELECT status,COUNT(*) AS count FROM content_backlog WHERE status<>'archived' GROUP BY status")}))
+  section(async()=>({statuses:await all("SELECT status,COUNT(*) AS count FROM content_backlog WHERE status<>'archived' GROUP BY status")})),
+  section(async()=>dailyProductionReport(env,now))
  ]);
- return {checked_at:new Date(now).toISOString(),source:"D1 operational records; no live inference or billing probe",controls:{publishing_paused:env.PUBLISHING_PAUSED==="true",status_recovery_enabled:env.PUBLISH_STATUS_RECOVERY_ENABLED==="true",public_research_configured:env.YOUTUBE_RESEARCH_ENABLED==="true"&&Boolean(env.YOUTUBE_RESEARCH_API_KEY)},production,publishing,providers,budget,editorial};
+ return {checked_at:new Date(now).toISOString(),source:"D1 operational records; no live inference or billing probe",controls:{publishing_paused:env.PUBLISHING_PAUSED==="true",status_recovery_enabled:env.PUBLISH_STATUS_RECOVERY_ENABLED==="true",public_research_configured:env.YOUTUBE_RESEARCH_ENABLED==="true"&&Boolean(env.YOUTUBE_RESEARCH_API_KEY)},production,publishing,providers,budget,editorial,daily_report};
 }
 
 function performanceFeedback(videos){
@@ -1647,7 +1661,7 @@ async function processYouTubeStatusMessage(message,env) {
  const uploadStatus=String(video.status?.uploadStatus||"").toLowerCase();
  const processingStatus=String(video.processingDetails?.processingStatus||"").toLowerCase();
  if(uploadStatus==="processed"||processingStatus==="succeeded"){
-  if(!connection.provider_account_id||video.snippet?.channelId!==connection.provider_account_id){
+  if(!connection.platform_user_id||video.snippet?.channelId!==connection.platform_user_id){
    await env.DB.prepare("UPDATE publish_jobs SET error_message='YouTube channel identity could not be verified. Review the existing upload; do not re-upload.',updated_at=unixepoch() WHERE id=? AND status='processing' AND provider_post_id=?").bind(id,job.provider_post_id).run();
    return;
   }
@@ -3507,7 +3521,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, textBudgetPreflight, textFailureDisposition, claimScriptGeneration, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, editorialConcepts, calendarInput, titleAndSeriesPlan, previewEditorialCalendar, editorialStrategy, calendarReadiness, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, expireProtectedQueuedJobs, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot, selectSocialConnection };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, textBudgetPreflight, textFailureDisposition, claimScriptGeneration, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, editorialConcepts, calendarInput, titleAndSeriesPlan, previewEditorialCalendar, editorialStrategy, calendarReadiness, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, pilotDeadlineExpired, expireProtectedQueuedJobs, dailyProductionReport, commandCenterSnapshot, performanceFeedback, learningWeeklyReport, saveLearningSnapshot, selectSocialConnection };
 
 export default {
   async queue(batch, env) {
