@@ -1251,6 +1251,40 @@ function previewControlledExperiment(factor){
  return {profile:"controlled-experiment-preview-v2",factor,variants:{A:spec.A,B:spec.B},hold_constant:spec.hold,assignments,minimum_videos_per_variant:3,minimum_engaged_views_per_video:100,measurement:"Compare predeclared equal first seven complete reporting days after each publication.",primary_metric:"average_view_percentage",guardrail_metric:"average_view_duration",review_only:true,randomized:false,reserved:false,automatic_winner:false,limitations:"Counterbalanced draft, not randomized or executed. Use distinct original episodes; no duplicate uploads. Match topic and age where possible. Reporting delays and small samples limit inference; no automatic publication or strategy change."};
 }
 
+// Evaluate a complete counterbalanced draft from explicitly supplied observations.
+// This endpoint does not fetch, authenticate or persist the supplied metrics.
+function evaluateControlledExperiment({factor,anchor_date,observations}={},now=Date.now()){
+ const plan=previewControlledExperiment(factor);
+ const blocked=reason=>({profile:"controlled-experiment-evaluation-v3",available:false,reason,source:"manual_observations_unverified",review_only:true,automatic_winner:false,automatic_changes:false});
+ const dayMs=86400000;
+ const date=v=>{if(typeof v!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(v))return NaN;const t=Date.parse(v+"T00:00:00Z");return Number.isFinite(t)&&new Date(t).toISOString().slice(0,10)===v?t:NaN;};
+ const anchor=date(anchor_date);
+ if(!plan||!Number.isFinite(anchor)||!Number.isFinite(now)||anchor>now)return blocked("Invalid factor or WIB anchor date.");
+ if(!Array.isArray(observations)||observations.length!==plan.assignments.length)return blocked("Supply one distinct observation for every planned assignment.");
+ const assignments=new Map(plan.assignments.map(a=>[a.day+":"+a.slot,a]));
+ const seen=new Set(),videos=new Set(),groups={A:[],B:[]};
+ for(const row of observations){
+  const key=row?.day+":"+row?.slot,a=assignments.get(key);
+  if(!a||seen.has(key)||row.variant!==a.variant)return blocked("Missing, duplicate or mismatched assignment.");
+  const id=row.video_id;
+  if(typeof id!=="string"||!/^[A-Za-z0-9_-]{11}$/.test(id)||videos.has(id))return blocked("Use unique valid video IDs.");
+  const published=typeof row.published_at==="string"&&/T.*(?:Z|[+-]\d{2}:\d{2})$/.test(row.published_at)?Date.parse(row.published_at):NaN;
+  if(!Number.isFinite(published)||published>now)return blocked("Invalid publication timestamp.");
+  const local=new Date(published+7*3600000),localDate=date(local.toISOString().slice(0,10)),minutes=local.getUTCHours()*60+local.getUTCMinutes();
+  if(localDate!==anchor+(a.day-1)*dayMs||Math.abs(minutes-Number(a.slot)*60)>30)return blocked("Publication does not match the planned WIB day and slot.");
+  const reportDay=date(row.publication_reporting_date),start=date(row.start_date),end=date(row.end_date);
+  if(!Number.isFinite(reportDay)||Math.abs(reportDay-localDate)>dayMs||start!==reportDay+dayMs||end!==reportDay+7*dayMs||now<end+2*dayMs)return blocked("Use seven complete reporting days after publication, with a conservative reporting-delay buffer.");
+  if(!Number.isSafeInteger(row.engaged_views)||row.engaged_views<100||typeof row.average_view_percentage!=="number"||!Number.isFinite(row.average_view_percentage)||row.average_view_percentage<0||typeof row.average_view_duration!=="number"||!Number.isFinite(row.average_view_duration)||row.average_view_duration<=0)return blocked("Every observation needs at least 100 engaged views and valid watch metrics.");
+  seen.add(key);videos.add(id);groups[a.variant].push(row);
+ }
+ const median=values=>{const x=[...values].sort((a,b)=>a-b),i=Math.floor(x.length/2);return x.length%2?x[i]:(x[i-1]+x[i])/2;};
+ const round=n=>Number(n.toFixed(2));
+ const summary=Object.fromEntries(Object.entries(groups).map(([k,rows])=>[k,{videos:rows.length,median_view_percentage:round(median(rows.map(r=>r.average_view_percentage))),median_watch_seconds:round(median(rows.map(r=>r.average_view_duration)))}]));
+ const pp=round(summary.B.median_view_percentage-summary.A.median_view_percentage),watch=round(summary.B.median_watch_seconds-summary.A.median_watch_seconds);
+ const sign=(v,t)=>v>=t?1:v<=-t?-1:0,p=sign(pp,5),w=sign(watch,2);
+ return {profile:"controlled-experiment-evaluation-v3",available:true,source:"manual_observations_unverified",factor,anchor_date,groups:summary,b_minus_a_retention_pp:pp,b_minus_a_watch_seconds:watch,pattern:p*w<0?"tradeoff":p===0&&w===0?"within_review_band":p===w?"same_direction":"one_metric_outside_band",review_only:true,automatic_winner:false,automatic_changes:false,limitations:"Manual observations are not provider-verified. Counterbalanced draft, not randomized; reporting dates, variant adherence, topic comparability and complete provider metrics need independent confirmation. Review bands are heuristics, not statistical significance."};
+}
+
 function performanceFeedback(videos){
  const observed=n=>typeof n==="number"&&Number.isFinite(n)&&n>=0?n:null;
  const counts=new Map();
@@ -2788,6 +2822,14 @@ async function handle(request, env) {
       if(!plan)return json({ok:false,error:"Choose hook, duration, or slot."},400);
       return json({ok:true,plan});
     }
+    if(path==="/api/content/learning/experiment-evaluate"&&method==="POST"){
+      const selected=await selectSocialConnection(env,user.id,"youtube",url.searchParams.get("connection_id"));
+      if(!selected.connection)return json({ok:false,error:selected.error},409);
+      const body=await request.json().catch(()=>null);
+      if(!body||typeof body!=="object"||Array.isArray(body))return json({ok:false,error:"Invalid evaluation input."},400);
+      const evaluation=evaluateControlledExperiment(body);
+      return json({ok:true,evaluation});
+    }
     if(path==="/api/content/learning/experiments"&&method==="POST"){
       const body=await request.json().catch(()=>null),snapshotId=String(body?.snapshot_id||""),index=Number(body?.proposal_index);
       if(!/^[a-f0-9-]{36}$/i.test(snapshotId)||!Number.isInteger(index)||index<0||index>10)return json({ok:false,error:"Invalid experiment proposal."},400);
@@ -3824,7 +3866,7 @@ async function runScheduledMaintenance(env, scheduledTime) {
 }
 
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, textBudgetPreflight, textFailureDisposition, claimScriptGeneration, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, editorialConcepts, calendarInput, titleAndSeriesPlan, previewEditorialCalendar, editorialStrategy, calendarReadiness, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, authorizedSeriesEpisode, verifySeriesContinuation, pilotDeadlineExpired, expireProtectedQueuedJobs, dailyProductionReport, commandCenterSnapshot, performanceFeedback, youtubeDurationSeconds, durationLearning, inspectAudienceRetention, publishingTimeLearning, previewControlledExperiment, learningWeeklyReport, learningHistoryComparison, adaptiveLearningStrategy, learningCycleStatus, saveLearningSnapshot, selectSocialConnection };
+export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, textBudgetPreflight, textFailureDisposition, claimScriptGeneration, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, editorialConcepts, calendarInput, titleAndSeriesPlan, previewEditorialCalendar, editorialStrategy, calendarReadiness, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, authorizedSeriesEpisode, verifySeriesContinuation, pilotDeadlineExpired, expireProtectedQueuedJobs, dailyProductionReport, commandCenterSnapshot, performanceFeedback, youtubeDurationSeconds, durationLearning, inspectAudienceRetention, publishingTimeLearning, previewControlledExperiment, evaluateControlledExperiment, learningWeeklyReport, learningHistoryComparison, adaptiveLearningStrategy, learningCycleStatus, saveLearningSnapshot, selectSocialConnection };
 
 export default {
   async queue(batch, env) {

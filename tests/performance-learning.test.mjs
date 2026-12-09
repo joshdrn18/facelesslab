@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { performanceFeedback, youtubeDurationSeconds, durationLearning, inspectAudienceRetention, publishingTimeLearning, previewControlledExperiment } from '../src/index.js';
+import { performanceFeedback, youtubeDurationSeconds, durationLearning, inspectAudienceRetention, publishingTimeLearning, previewControlledExperiment, evaluateControlledExperiment } from '../src/index.js';
 const video=(id,percentage,engaged=200)=>({video_id:id,title:'Original '+id,engaged_views:engaged,average_view_percentage:percentage,average_view_duration:30,watch_minutes:100});
 test('insufficient and missing metrics never produce a recommendation',()=>{
  assert.equal(performanceFeedback([video('a',80),video('b',90),video('c',null)]).available,false);
@@ -208,4 +208,29 @@ test('slot intelligence with insufficient matched samples suppresses distributio
  const r=publishingTimeLearning(slotRows().slice(0,4),'2026-11-10','2026-12-07').slot_intelligence;
  assert.equal(r.available,false);assert.equal(r.retention_distribution,null);assert.equal(r.watch_distribution,null);
  assert.equal(r.automatic_schedule_change,false);
+});
+
+const evalNow=Date.parse('2026-12-09T12:00:00Z');
+function experimentRows(factor){
+ const base=Date.parse('2026-11-01T00:00:00Z'),day=86400000;
+ const date=t=>new Date(t).toISOString().slice(0,10);
+ return previewControlledExperiment(factor).assignments.map((a,i)=>{
+  const d=base+(a.day-1)*day;
+  return {...a,video_id:'video'+String(i).padStart(6,'0'),published_at:new Date(d+(Number(a.slot)-7)*3600000).toISOString(),publication_reporting_date:date(d),start_date:date(d+day),end_date:date(d+7*day),engaged_views:150,average_view_percentage:a.variant==='A'?80:90,average_view_duration:a.variant==='A'?32:28};
+ });
+}
+test('controlled experiment evaluation requires a complete matched draft and exposes tradeoffs',()=>{
+ for(const factor of ['hook','duration','slot']){
+  const observations=experimentRows(factor),input={factor,anchor_date:'2026-11-01',observations};
+  const r=evaluateControlledExperiment(input,evalNow);
+  assert.equal(r.available,true);assert.equal(r.source,'manual_observations_unverified');
+  assert.equal(r.groups.A.videos,r.groups.B.videos);
+  assert.equal(r.b_minus_a_retention_pp,10);assert.equal(r.b_minus_a_watch_seconds,-4);
+  assert.equal(r.pattern,'tradeoff');assert.equal(r.automatic_winner,false);assert.equal(r.automatic_changes,false);
+  assert.equal(evaluateControlledExperiment({...input,observations:observations.slice(1)},evalNow).available,false);
+  for(const patch of [{video_id:observations[1].video_id},{variant:'invalid'},{engaged_views:99},{start_date:'2026-11-01'},{published_at:'2026-11-01T00:00:00Z'},{average_view_percentage:null}]){
+   assert.equal(evaluateControlledExperiment({...input,observations:[{...observations[0],...patch},...observations.slice(1)]},evalNow).available,false);
+  }
+  assert.equal(evaluateControlledExperiment(input,Date.parse('2026-11-07T12:00:00Z')).available,false);
+ }
 });
