@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {inspectSavedAssets,validateProductionQuality,selectSavedSeriesEpisode,seriesEpisode,validatePublicPublishingHealth,inspectPublishingSlot} from '../scripts/production-coordinator.mjs';
+import {inspectSavedAssets,validateProductionQuality,selectSavedSeriesEpisode,seriesEpisode,validatePublicPublishingHealth,inspectPublishingSlot,readBoundedMedia} from '../scripts/production-coordinator.mjs';
 const id=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
 function fixture(){
  return [{status:'completed',generation_id:id(1),script:{scenes:[{scene:2},{scene:1}]}},{status:'completed',generation_id:id(2),voice:{generation_id:id(2),bytes:1024}},{visuals:[{scene_number:1,generation_id:id(3),bytes:2048},{scene_number:2,generation_id:id(4),bytes:2048}]},{generation_id:id(5),subtitles:{cues:[{start:0,end:2,text:'Original caption'}]}}];
@@ -75,4 +75,18 @@ test('production slot gate counts all public YouTube jobs and reserves occupied 
  assert.equal(inspectPublishingSlot([job(0,{platform:'tiktok'})],target).accepted,true);
  assert.equal(inspectPublishingSlot([job(3600,{scheduled_at:null,created_at:at-60})],target).publicCount,1);
  for(const invalid of [null,Array(100).fill(job(3600)),[null],[job(3600,{scheduled_at:'bad'})],[job(3600,{scheduled_at:null,created_at:null})]])assert.equal(inspectPublishingSlot(invalid,target).accepted,false);
+});
+
+test('bounded recovery validates streamed byte counts even without content-length',async()=>{
+ const response=(bytes,headers={})=>new Response(Uint8Array.from(bytes),{headers});
+ assert.deepEqual(await readBoundedMedia(response([1,2,3]),3,{expectedBytes:3}),Buffer.from([1,2,3]));
+ assert.deepEqual(await readBoundedMedia(response([1,2,3],{'content-length':'3'}),5),Buffer.from([1,2,3]));
+ await assert.rejects(readBoundedMedia(response([1,2,3,4]),3),/budget/);
+ await assert.rejects(readBoundedMedia(response([1,2]),3,{expectedBytes:3}),/size mismatch/);
+ await assert.rejects(readBoundedMedia(response([1,2],{'content-length':'100'}),3),/length/);
+ await assert.rejects(readBoundedMedia(response([1,2],{'content-length':'2'}),3,{expectedBytes:3}),/length/);
+ await assert.rejects(readBoundedMedia(response([]),3),/size mismatch/);
+ let cancelled=false;
+ const stream=new ReadableStream({pull(controller){controller.enqueue(new Uint8Array(4));},cancel(){cancelled=true;}});
+ await assert.rejects(readBoundedMedia(new Response(stream),3),/budget/);assert.equal(cancelled,true);
 });

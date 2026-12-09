@@ -92,3 +92,19 @@ export function inspectPublishingSlot(jobs,targetMs){
  if(publicCount>=2||seriesCount>=2)reasons.push('daily_cap_reached');
  return {accepted:reasons.length===0,reasons:[...new Set(reasons)],publicCount};
 }
+
+// Shared bounded reader for saved source media and durable render recovery.
+export async function readBoundedMedia(response,maxBytes,{expectedBytes=null}={}){
+ if(!Number.isSafeInteger(maxBytes)||maxBytes<1||maxBytes>85*1024*1024)throw Error('Invalid media download budget');
+ if(expectedBytes!==null&&(!Number.isSafeInteger(expectedBytes)||expectedBytes<1||expectedBytes>maxBytes))throw Error('Invalid expected media size');
+ if(!response?.ok||!response.body)throw Error('Saved media download failed: HTTP '+(response?.status??'unknown'));
+ const raw=response.headers.get('content-length');
+ const announced=raw===null?null:Number(raw);
+ if(raw!==null&&(!/^\\d+$/.test(raw)||!Number.isSafeInteger(announced)||announced<1||announced>maxBytes||(expectedBytes!==null&&announced!==expectedBytes))){await response.body.cancel().catch(()=>{});throw Error('Saved media content length invalid or exceeds budget');}
+ const reader=response.body.getReader(),chunks=[];let size=0;
+ try{
+  for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>maxBytes||(expectedBytes!==null&&size>expectedBytes)){await reader.cancel().catch(()=>{});throw Error('Saved media exceeds download budget');}chunks.push(Buffer.from(value));}
+ }finally{reader.releaseLock();}
+ if(!size||(announced!==null&&announced!==size)||(expectedBytes!==null&&expectedBytes!==size))throw Error('Saved media size mismatch');
+ return Buffer.concat(chunks,size);
+}

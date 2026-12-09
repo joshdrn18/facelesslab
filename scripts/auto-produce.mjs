@@ -1,5 +1,5 @@
 import { publishingWindow } from './publishing-window.mjs';
-import { inspectSavedAssets, validateProductionQuality, seriesEpisode, selectSavedSeriesEpisode, validatePublicPublishingHealth, inspectPublishingSlot } from './production-coordinator.mjs';
+import { inspectSavedAssets, validateProductionQuality, seriesEpisode, selectSavedSeriesEpisode, validatePublicPublishingHealth, inspectPublishingSlot, readBoundedMedia } from './production-coordinator.mjs';
 import { renderSavedEpisode, RENDER_PROFILE } from './render-saved-episode.mjs';
 import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -153,23 +153,13 @@ try{
  let nativeQuality=null;
  if(recoveredBackup){
   const saved=await fetch(BASE+'/api/video-backups/'+recoveredBackup.id,{headers:{authorization:'Bearer '+token},signal:AbortSignal.timeout(120000)});
-  if(!saved.ok||Number(saved.headers.get('content-length'))!==recoveredBackup.size)throw Error('Stored render checkpoint could not be verified');
-  const bytes=Buffer.from(await saved.arrayBuffer());
-  if(bytes.length!==recoveredBackup.size)throw Error('Stored render checkpoint size mismatch');
+  const bytes=await readBoundedMedia(saved,recoveredBackup.size,{expectedBytes:recoveredBackup.size});
   await writeFile(file,bytes);
   console.log('Recovered saved render checkpoint; skipping browser rendering.');
  }else if(reuseOnly){
   const download=async(path,maxBytes)=>{
    const response=await fetch(BASE+path,{headers:{authorization:'Bearer '+token},signal:AbortSignal.timeout(90000)});
-   if(!response.ok||!response.body)throw Error('Saved media download failed: HTTP '+response.status);
-   const announced=Number(response.headers.get('content-length')||0);
-   if(announced>maxBytes)throw Error('Saved media exceeds download budget');
-   const reader=response.body.getReader(),chunks=[];let size=0;
-   try{
-    for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>maxBytes){await reader.cancel();throw Error('Saved media exceeds download budget');}chunks.push(Buffer.from(value));}
-   }finally{reader.releaseLock();}
-   if(!size||(announced&&announced!==size))throw Error('Saved media size mismatch');
-   return Buffer.concat(chunks,size);
+   return readBoundedMedia(response,maxBytes);
   };
   const nativeResult=await renderSavedEpisode({projectId:id,...savedAssets,workdir,outputPath:file,download,soundDesign:mode==='render-only'&&process.env.FACELESSLAB_SOUND_DESIGN==='true',inspect:inspectMedia,canRetry:elapsed=>!publishAt||publishAt.getTime()-Date.now()>Math.max(180000,elapsed*2+120000)});
   nativeQuality=nativeResult.media_quality;
@@ -231,6 +221,7 @@ try{
   const [freshScript,voice,visuals,subtitles]=await Promise.all(['script','voice','visuals','subtitles'].map(stage=>api('/api/projects/'+id+'/'+stage)));
   const freshTitle='FL-CP-'+RENDER_PROFILE+'-'+id+'-'+createHash('sha256').update(checkpointIdentity(id,freshScript,voice,visuals,subtitles)).digest('hex');
   if(freshTitle!==checkpointTitle)throw Error('Source assets changed during rendering; do not reuse or publish stale checkpoint');
+  if(!recoveredBackup&&findCheckpoint(await api('/api/video-backups'),checkpointTitle))throw Error('Matching checkpoint appeared during rendering; inspect and recover next run instead of writing another');
  }
  if(!backup){
   if(!checkpointTitle&&publishAt&&publishAt.getTime()-Date.now()<120000)throw new Error('Render finished too late for requested slot; no upload queued');
