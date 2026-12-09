@@ -155,3 +155,17 @@ export function inspectIntegratedReadiness({plan,episodes,health,env}={}){
  reasons.push(...gate.reasons);
  return {next_episode:next,runner_episode:runnerEpisode,worker_episode:Number.isInteger(health?.authorized_episode)?health.authorized_episode:null,configuration_aligned:reasons.length===0,blockers:[...new Set(reasons)],publication_authorized:false,render_verified:false,budget_verified:false};
 }
+
+// Validate identity independently of the streamed byte count. Do not consume
+// or repair an ambiguous checkpoint, and never retry a mutating request.
+export function validateCheckpointDownload(response,backup){
+ const h=response?.headers;
+ if(!response?.ok||!h||!backup||typeof backup.title!=="string"||!backup.title)throw Error('Checkpoint download metadata unavailable');
+ let title;try{title=decodeURIComponent(h.get('x-video-title')||'');}catch{throw Error('Checkpoint title encoding invalid');}
+ const size=h.get('content-length'),quality=h.get('x-video-quality'),duration=h.get('x-video-duration');
+ if(title!==backup.title||h.get('content-type')!=='video/mp4'||!size||!/^\d+$/.test(size)||Number(size)!==backup.size||quality===null||Number(quality)!==720||duration===null||!Number.isFinite(Number(duration))||Math.abs(Number(duration)-Number(backup.duration))>0.001)throw Error('Checkpoint download metadata changed; manual review required');
+}
+export function validateCheckpointPresence(current,verified,{title,size,duration}){
+ if(!current||!verified||current.id!==verified.id||current.title!==title||verified.title!==title||current.size!==size||verified.size!==size||Number(current.quality)!==720||Number(verified.quality)!==720||!Number.isFinite(duration)||!Number.isFinite(Number(current.duration))||!Number.isFinite(Number(verified.duration))||Math.abs(Number(current.duration)-duration)>0.01||Math.abs(Number(verified.duration)-duration)>0.01)throw Error('Verified checkpoint changed or disappeared; no upload queued');
+ return true;
+}
