@@ -2287,6 +2287,7 @@ async function handle(request, env) {
             period_from: periods[0] || null, period_to: periods[periods.length - 1] || null,
             currency: rows[0]?.BillingCurrency || "USD",
             total_billed_cost: Number(totalCost.toFixed(6)), record_count: rows.length,
+            cost_evidence: inspectBilledCostEvidence(billable.result),
             workers_ai_record_count: workersAiRecords.length,
             neuron_usage: {
               available: neuronRecords.length > 0,
@@ -3895,8 +3896,18 @@ async function runScheduledMaintenance(env, scheduledTime) {
   }));
 }
 
+// Explicit billed-cost evidence: fallback estimates and rounded net totals
+// cannot establish that all observed charges are zero.
+function inspectBilledCostEvidence(rows){
+ const valid=v=>(typeof v==="number"||typeof v==="string"&&v.trim()!==""&&/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(v.trim()))&&Number.isFinite(Number(v));
+ const list=Array.isArray(rows)?rows:[];
+ const invalid=list.filter(r=>!valid(r?.BilledCost)||r?.BillingCurrency!=="USD").length;
+ const nonzero=list.filter(r=>valid(r?.BilledCost)&&Number(r.BilledCost)!==0).length;
+ return {profile:"explicit-billed-cost-v3",complete:list.length>0&&invalid===0,record_count:list.length,invalid_records:invalid,nonzero_records:nonzero,all_zero:list.length>0&&invalid===0&&nonzero===0};
+}
+
 // Named exports for isolated regression tests; the Worker entry point is unchanged.
-export { runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, textBudgetPreflight, textFailureDisposition, claimScriptGeneration, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, editorialConcepts, calendarInput, titleAndSeriesPlan, previewEditorialCalendar, editorialStrategy, calendarReadiness, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, authorizedSeriesEpisode, verifySeriesContinuation, pilotDeadlineExpired, expireProtectedQueuedJobs, dailyProductionReport, commandCenterSnapshot, performanceFeedback, youtubeDurationSeconds, durationLearning, inspectAudienceRetention, publishingTimeLearning, previewControlledExperiment, evaluateControlledExperiment, learningWeeklyReport, learningHistoryComparison, adaptiveLearningStrategy, learningCycleStatus, saveLearningSnapshot, selectSocialConnection };
+export { inspectBilledCostEvidence, runTrackedAI, processPublishQueueMessage, processVoiceQueueMessage, getTextProviderRegistry, providerSnapshot, runTextProvider, textBudgetPreflight, textFailureDisposition, claimScriptGeneration, inspectScriptQuality, visualBrief, normalizeCharacterDNA, characterContinuitySnapshot, lockCharacterDNA, validCharacterReferenceKey, readCharacterReference, exactGroupReference, balancedCastPrompt, normalizeEquipmentState, planEquipmentContinuity, normalizeLocationDNA, planWorldContinuity, locationPrompt, portraitInput, imageDimensions, validatePortraitImage, imageMime, imageFingerprint, buildContentIntelligence, researchInput, publicResearchRows, summarizePublicResearch, reserveResearchRun, runPublicResearch, researchQuotaDate, topicKey, topicSimilarity, inspectTopic, draftHooks, editorialConcepts, calendarInput, titleAndSeriesPlan, previewEditorialCalendar, editorialStrategy, calendarReadiness, recoverKnownPublishStatuses, processYouTubeStatusMessage, validatePilotPublish, authorizedSeriesEpisode, verifySeriesContinuation, pilotDeadlineExpired, expireProtectedQueuedJobs, dailyProductionReport, commandCenterSnapshot, performanceFeedback, youtubeDurationSeconds, durationLearning, inspectAudienceRetention, publishingTimeLearning, previewControlledExperiment, evaluateControlledExperiment, learningWeeklyReport, learningHistoryComparison, adaptiveLearningStrategy, learningCycleStatus, saveLearningSnapshot, selectSocialConnection };
 
 export default {
   async queue(batch, env) {
