@@ -95,3 +95,13 @@ test('quality score is diagnostic only and refuses to invent missing measurement
  assert.ok(scoreMediaQuality({...good,scan:{...good.scan,black:{ratio:.2}}}).score<100);
  assert.ok(scoreMediaQuality({...good,temporal:{...good.temporal,visual:{motion_reversals:20,frames:100}}}).score<100);
 });
+
+test('technical score exposes separate slow-motion evidence without changing the mandatory gate',()=>{
+ const base={scan:{black:{ratio:0},freeze:{ratio:0},silence:{ratio:0}},temporal:{cadence:{passed:true},visual:{motion_reversals:0,frames:100,reliable_motion_pairs:0,multiscale_motion:{lag_frames:4,windows:20,reliable_pairs:10,reversals:1}}},audioLoudness:{integrated_lufs:-16,true_peak_dbfs:-1.5}};
+ const score=scoreMediaQuality(base);
+ assert.equal(score.motion_evidence.status,'limited');
+ assert.equal(score.slow_motion_evidence.status,'measured');
+ assert.equal(score.slow_motion_evidence.coverage,.5);
+ assert.equal(score.gate_passed,true);
+ assert.equal(scoreMediaQuality({...base,errors:['HARD_GATE']}).gate_passed,false);
+});

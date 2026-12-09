@@ -56,9 +56,11 @@ export function scoreMediaQuality({errors=[],warnings=[],scan,temporal,audioLoud
  const tracked=temporal?.visual?.reliable_motion_pairs,frames=temporal?.visual?.frames;
  const coverage=Number.isFinite(tracked)&&Number.isFinite(frames)&&frames>1?Math.max(0,Math.min(1,tracked/(frames-1))):null;
  const motion_evidence={reliable_pairs:Number.isFinite(tracked)?tracked:null,coverage:coverage===null?null:Number(coverage.toFixed(4)),status:coverage===null?'unavailable':coverage<.05?'limited':'measured',note:'Cadence and detected reversals are technical indicators, not proof of smooth cinematic motion.'};
+ const multi=temporal?.visual?.multiscale_motion;
+ const slow_motion_evidence=multi&&Number.isInteger(multi.windows)&&multi.windows>0&&Number.isInteger(multi.reliable_pairs)&&multi.reliable_pairs>=0&&multi.reliable_pairs<=multi.windows&&Number.isInteger(multi.reversals)&&multi.reversals>=0?{lag_frames:multi.lag_frames,windows:multi.windows,reliable_pairs:multi.reliable_pairs,reversals:multi.reversals,coverage:Number((multi.reliable_pairs/multi.windows).toFixed(4)),status:multi.reliable_pairs/multi.windows<.05?'limited':'measured'}:null;
  const complete=Object.values(available).every(Boolean);
  const score=complete?clamp(picture*.35+motion*.30+audio*.35):null;
- return {profile:'technical-score-v1',complete,score,components:{picture,motion,audio},motion_evidence,grade:errors.length?'rejected':!complete?'unrated':score>=90?'excellent':score>=75?'good':score>=60?'review':'poor',gate_passed:errors.length===0};
+ return {profile:'technical-score-v1',complete,score,components:{picture,motion,audio},motion_evidence,slow_motion_evidence,grade:errors.length?'rejected':!complete?'unrated':score>=90?'excellent':score>=75?'good':score>=60?'review':'poor',gate_passed:errors.length===0};
 }
 export function evaluateMediaQuality({duration,video,audio,format,scan,expected,temporal=null,audioLoudness=undefined}){
  const errors=[],warnings=[];

@@ -63,3 +63,18 @@ test('long stationary holds reset the motion sequence',()=>{
  assert.equal(visual.bridged_motion_reversals,0);
  assert.equal(visual.longest_reversal_run,0);
 });
+
+test('multiscale motion reports slow translation and separates stationary holds from uncertainty',()=>{
+ const smooth=inspectVisualSamples(synthetic(Array.from({length:64},(_,i)=>Math.floor(i/4))),{fps});
+ const m=smooth.multiscale_motion;
+ assert.equal(m.windows,15);assert.equal(m.reliable_pairs,15);assert.equal(m.reversals,0);
+ assert.equal(m.coverage,1);
+ const fixed=inspectVisualSamples(synthetic(Array(64).fill(0)),{fps}).multiscale_motion;
+ assert.equal(fixed.stationary_windows,15);assert.equal(fixed.reliable_pairs,0);
+ const flat=inspectVisualSamples(new Uint8Array(W*H*64).fill(90),{fps}).multiscale_motion;
+ assert.equal(flat.unknown_windows,15);assert.equal(flat.stationary_windows,0);
+});
+test('multiscale diagnostic exposes slow reversals without overriding existing hard gates',()=>{
+ const m=inspectVisualSamples(synthetic(Array.from({length:64},(_,i)=>Math.floor(i/4)%2)),{fps}).multiscale_motion;
+ assert.equal(m.reliable_pairs,15);assert.equal(m.reversals,14);
+});
