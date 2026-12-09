@@ -194,3 +194,22 @@ export function inspectResourceEvidence(billing,audit,now=Date.now()){
  if(audit?.r2_storage?.source==='cloudflare_account_connector'&&!fresh(audit.r2_storage.checked_at,75*60000))reasons.push('r2_connector_snapshot_stale');
  return {profile:'resource-evidence-v3',accepted:reasons.length===0,reasons};
 }
+
+// A seven-day reported total includes the current UTC day. Using the full
+// nonnegative aggregate for a daily threshold is intentionally conservative.
+// Adaptive telemetry may be delayed or estimated; this is not a billing guarantee.
+export function inspectQueueUsageEvidence(audit,now=Date.now()){
+ const unavailable=reason=>({value:null,basis:'unavailable',reason});
+ const checked=Date.parse(audit?.checked_at||'');
+ if(!Number.isFinite(checked)||checked>now+5000||now-checked>300000||new Date(checked).toISOString().slice(0,10)!==new Date(now).toISOString().slice(0,10))return unavailable('stale_or_wrong_utc_day');
+ const daily=audit?.queues_daily;
+ const value=sumVerifiedResourceMetric(daily,'billableOperations');
+ if(value!==null)return {value,basis:'reported_current_utc_day',reason:null};
+ if(daily?.success!==true||!Array.isArray(daily.rows)||daily.rows.length!==0)return unavailable('daily_metric_failed_or_malformed');
+ const wider=audit.queues_lookback;
+ const start=new Date(Date.parse(new Date(checked).toISOString().slice(0,10)+'T00:00:00Z')-6*86400000).toISOString();
+ if(wider?.profile!=='queue-reported-seven-day-v4'||wider.scope!=='account'||wider.includes_current_utc_day!==true||wider.period_from!==start||Date.parse(wider.period_to)!==checked)return unavailable('lookback_scope_unverified');
+ const total=sumVerifiedResourceMetric(wider,'billableOperations');
+ if(total===null)return unavailable('lookback_empty_or_invalid');
+ return {value:total,basis:'reported_seven_day_total_against_daily_limit',reason:null};
+}
