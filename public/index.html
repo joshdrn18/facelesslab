@@ -1053,6 +1053,9 @@ textarea{line-height:1.65}
 .fl-office-recent{display:grid;gap:7px}.fl-office-project{display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0;padding:12px 14px;background:#101827;border:1px solid #34425e;border-radius:10px}.fl-office-project>div{min-width:0}.fl-office-project b{display:block;overflow-wrap:anywhere}.fl-office-project small{color:#aebbd2;font-size:11px}.fl-office-project .secondary{flex-shrink:0;min-height:40px}.fl-office :focus-visible{outline:2px solid #a18aff;outline-offset:3px}
 @media(max-width:800px){.fl-office-depts{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:500px){.fl-office-metrics,.fl-office-depts{grid-template-columns:minmax(0,1fr)}.fl-office-project{align-items:flex-start;flex-wrap:wrap}.fl-office-toolbar{width:100%}.fl-office-toolbar button{flex:1}}
 @media(prefers-reduced-motion:reduce){.fl-office-dept{transition:none}}
+/* Pipeline and media preview */
+.fl-pipeline{margin-top:14px;border:1px solid #34425e;background:#101827;border-radius:13px;padding:16px}.fl-pipeline select{max-width:100%;min-width:0}.fl-pipeline-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin-top:12px}.fl-pipeline-stage{padding:12px;border:1px solid #35425c;background:#192337;border-radius:10px;min-width:0}.fl-pipeline-stage b{display:block;margin-bottom:7px}.fl-pipeline-stage span{display:block;font-size:12px;color:#b9c6da;overflow-wrap:anywhere}.fl-pipeline-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.fl-pipeline-head select{flex:1;min-width:160px}.fl-media-dialog{color:#eff4ff;background:#111827;border:1px solid #47536d;border-radius:16px;padding:16px;width:min(94vw,540px);max-height:92dvh;overflow:auto}.fl-media-dialog::backdrop{background:#050810d9}.fl-media-dialog video{display:block;width:100%;max-height:65dvh;background:#070a12;border-radius:10px;object-fit:contain}.fl-media-dialog h3{margin:0 0 8px;overflow-wrap:anywhere}.fl-media-head{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}.fl-media-head button{flex-shrink:0}.fl-media-dialog :focus-visible{outline:2px solid #a18aff;outline-offset:3px}
+@media(max-width:760px){.fl-pipeline-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:380px){.fl-pipeline-grid{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
@@ -1081,7 +1084,8 @@ textarea{line-height:1.65}
   <div class="fl-office-top"><div><span class="content-label">AI OFFICE · PRODUCTION HQ</span><h2 id="flOfficeTitle">Your production floor</h2><p id="flOfficeScope" role="status">Load the saved project inventory. No inference runs on refresh.</p></div><div class="fl-office-toolbar"><button class="secondary" id="flOfficeRefresh" type="button">↻ Refresh</button><button class="primary" type="button" onclick="navigateTo('create')">＋ New video</button></div></div>
   <div class="fl-office-metrics" id="flOfficeMetrics" aria-live="polite"></div>
   <div class="fl-office-section"><h3>Departments</h3><p>Open each workspace. Project completion does not mean a rendered or published video.</p><div class="fl-office-depts" id="flOfficeDepartments"></div></div>
-  <div class="fl-office-section"><h3>Recent projects</h3><p>Saved project records, newest first.</p><div class="fl-office-recent" id="flOfficeRecent"></div></div>
+  <section class="fl-office-section"><h3>Production pipeline</h3><p>Read-only generation history for one owned project. Refresh on demand.</p><div class="fl-pipeline"><div class="fl-pipeline-head"><select id="flPipelineProject" aria-label="Pipeline project"><option value="">Select a project</option></select><button type="button" class="secondary" id="flPipelineRefresh">Inspect stages</button></div><p id="flPipelineNotice" role="status" aria-live="polite" class="muted">Select a project to inspect saved generation records.</p><div id="flPipelineStages" class="fl-pipeline-grid"></div></div></section>
+<div class="fl-office-section"><h3>Recent projects</h3><p>Saved project records, newest first.</p><div class="fl-office-recent" id="flOfficeRecent"></div></div>
   <div class="fl-office-section fl-office-toolbar"><button class="secondary" type="button" onclick="navigateTo('projects')">All projects</button><button class="secondary" type="button" onclick="navigateTo('library')">Video library</button><button class="secondary" type="button" onclick="navigateTo('publishing')">Publishing &amp; analytics</button><button class="secondary hidden" id="flOfficeAdmin" type="button" onclick="navigateTo('admin')">Admin controls</button></div>
  </div>
 </section>
@@ -1424,7 +1428,8 @@ textarea{line-height:1.65}
    </div>
   </section>
   <div class="footer">FacelessLab · Your ideas deserve to be seen.</div>
- </main>
+ <dialog class="fl-media-dialog" id="flMediaDialog" aria-labelledby="flMediaTitle"><div class="fl-media-head"><h3 id="flMediaTitle">Video preview</h3><button type="button" class="secondary" id="flMediaClose" aria-label="Close preview">Close</button></div><p id="flMediaNotice" class="muted" role="status"></p><video id="flMediaVideo" controls playsinline preload="metadata"></video></dialog>
+</main>
 </div>
 <script>
 const API_BASE = "https://facelesslab-api.joshdrn18.workers.dev";
@@ -1869,6 +1874,32 @@ $("removeProfilePhoto").addEventListener("click",async()=>{
  }catch(error){notice.textContent=error.message||"Could not remove profile photo.";}
 });
 // Overview uses only already-fetched owned project rows; never starts a job.
+let flPipelineEpoch=0;
+function flPipelineRecords(rows){
+ if(!Array.isArray(rows))return null;
+ const stages=["script","voice","visuals","subtitles"].map(stage=>({stage,counts:{}}));
+ for(const r of rows){const g=stages.find(x=>x.stage===r?.stage);if(!g||typeof r.status!=="string"||!Number.isSafeInteger(r.count)||r.count<0||Object.hasOwn(g.counts,r.status))return null;g.counts[r.status]=r.count;}
+ return stages;
+}
+function resetFlPipeline(rows){
+ const select=$("flPipelineProject");if(!select)return;
+ const previous=select.value,valid=Array.isArray(rows)?rows.filter(p=>p&&typeof p.id==="string"&&/^[a-f0-9-]{36}$/i.test(p.id)):[];
+ select.innerHTML='<option value="">Select a project</option>'+valid.map(p=>'<option value="'+escapeHtml(p.id)+'">'+escapeHtml(p.title||"Untitled project")+'</option>').join("");
+ select.value=valid.some(p=>p.id===previous)?previous:"";flPipelineEpoch++;
+ $("flPipelineStages").textContent="";$("flPipelineNotice").textContent="Select a project to inspect saved generation records.";
+}
+$("flPipelineProject")?.addEventListener("change",()=>{flPipelineEpoch++;$("flPipelineStages").textContent="";$("flPipelineNotice").textContent="Select Inspect stages to load this project.";});
+$("flPipelineRefresh")?.addEventListener("click",async()=>{
+ const id=$("flPipelineProject").value,notice=$("flPipelineNotice"),host=$("flPipelineStages"),b=$("flPipelineRefresh"),epoch=++flPipelineEpoch,session=token;
+ host.textContent="";if(!/^[a-f0-9-]{36}$/i.test(id)){notice.textContent="Select a project first.";return;}
+ b.disabled=true;notice.textContent="Reading saved generation records…";
+ try{const d=await api("/api/projects/"+id+"/pipeline");if(epoch!==flPipelineEpoch||session!==token)return;
+ const records=flPipelineRecords(d.records);if(d.profile!=="project-pipeline-v2"||d.project?.id!==id||!records)throw Error("Pipeline snapshot unavailable.");
+ host.innerHTML=records.map(r=>'<article class="fl-pipeline-stage"><b>'+escapeHtml(r.stage)+'</b>'+(Object.entries(r.counts).map(([status,count])=>'<span>'+escapeHtml(status)+' · '+count+'</span>').join("")||'<span>No records</span>')+'</article>').join("");
+ notice.textContent="Checked "+new Date(d.checked_at).toLocaleString()+" · "+d.note;
+ }catch(error){if(epoch===flPipelineEpoch&&session===token)notice.textContent=error.message||"Pipeline unavailable.";}finally{b.disabled=false;}
+});
+
 function flOfficeInventory(rows){
  if(!Array.isArray(rows))return null;
  const valid=rows.filter(p=>p&&typeof p.id==="string"&&/^[a-f0-9-]{36}$/i.test(p.id));
@@ -1878,6 +1909,7 @@ function flOfficeInventory(rows){
 }
 function renderFlOffice(rows){
  const host=$("flOfficeMetrics"),scope=$("flOfficeScope"),departments=$("flOfficeDepartments"),recent=$("flOfficeRecent");if(!host||!scope||!departments||!recent)return;
+ resetFlPipeline(rows);
  const d=flOfficeInventory(rows),num=v=>typeof v==="number"?String(v):"—";
  const card=(label,value,note)=>'<article class="fl-office-stat"><span>'+escapeHtml(label)+'</span><strong>'+escapeHtml(value)+'</strong><small>'+escapeHtml(note)+'</small></article>';
  host.innerHTML=card("Saved projects",num(d?.total),"Returned inventory")+card("In queue / processing",num(d?d.counts.queued+d.counts.processing:null),"Project status, not live worker status")+card("Needs attention",num(d?.counts.failed),"Failed projects");
@@ -1895,7 +1927,7 @@ $("flOffice")?.addEventListener("click",event=>{
 let flOfficeRefreshEpoch=0;
 $("flOfficeRefresh")?.addEventListener("click",async()=>{
  const b=$("flOfficeRefresh"),epoch=++flOfficeRefreshEpoch,session=token;b.disabled=true;
- try{const d=await api("/api/projects");if(epoch===flOfficeRefreshEpoch&&session===token)renderFlOffice(d.projects);}catch{if(epoch===flOfficeRefreshEpoch&&session===token)renderFlOffice(null);}finally{b.disabled=false;}
+ try{const d=await api("/api/projects");if(epoch===flOfficeRefreshEpoch&&session===token&&Array.isArray(d.projects)){cachedProjects=d.projects;renderFlOffice(d.projects);renderProjectList();}}catch{if(epoch===flOfficeRefreshEpoch&&session===token)renderFlOffice(null);}finally{b.disabled=false;}
 });
 
 async function refreshProjects() {
@@ -2784,7 +2816,7 @@ async function refreshCloudBackups(){
  try{const data=await api("/api/video-backups"),rows=data.backups||[],summary=$("cloudBackupSummary");
  if(summary)summary.textContent=(data.count??rows.length)+" cloud backups · "+prettyBytes(data.listed_bytes??rows.reduce((n,v)=>n+Number(v.size||0),0))+" stored"+(data.truncated?" · showing latest 1,000; more backups exist":"");
  if(!rows.length){el.innerHTML='<div class="empty cloud-empty"><span class="empty-icon">☁</span><b>No cloud backups yet</b><span>Save an MP4 copy in Cloudflare R2 so it stays available even when you change browsers.</span><button class="secondary" type="button" onclick="document.getElementById(\'cloudBackupFile\').click()">Choose an MP4 to upload</button></div>';return;}
- el.innerHTML=rows.map(v=>'<div class="cloud-backup-row"><b>'+escapeHtml(v.title)+'</b><small>'+prettyBytes(v.size)+' · '+(v.created_at?new Date(v.created_at).toLocaleString():"Cloudflare R2")+'</small><button class="mini-btn" data-cloud="restore" data-id="'+v.id+'">Restore</button><button class="mini-btn" data-cloud="download" data-id="'+v.id+'">Download</button><button class="mini-btn" data-cloud="delete" data-id="'+v.id+'">Delete</button></div>').join("");
+ el.innerHTML=rows.map(v=>'<div class="cloud-backup-row"><b>'+escapeHtml(v.title)+'</b><small>'+prettyBytes(v.size)+' · '+(v.created_at?new Date(v.created_at).toLocaleString():"Cloudflare R2")+'</small><button class="mini-btn" data-cloud="preview" data-id="'+escapeHtml(v.id)+'">▶ Preview</button><button class="mini-btn" data-cloud="restore" data-id="'+escapeHtml(v.id)+'">Restore</button><button class="mini-btn" data-cloud="download" data-id="'+v.id+'">Download</button><button class="mini-btn" data-cloud="delete" data-id="'+v.id+'">Delete</button></div>').join("");
  }catch(e){el.innerHTML='<div class="empty">'+escapeHtml(e.message)+'</div>';}
 }
 async function uploadSelectedCloudBackup(){
@@ -2799,7 +2831,7 @@ async function downloadCloudBackup(id){try{const backup=await cloudBackupFile(id
 async function deleteCloudBackup(id){if(!confirm("Delete this cloud backup?"))return;try{await api("/api/video-backups/"+id,{method:"DELETE"});await refreshCloudBackups();}catch(e){alert(e.message);}}
 $("refreshCloudBackups")?.addEventListener("click",refreshCloudBackups);
 $("uploadCloudBackup")?.addEventListener("click",uploadSelectedCloudBackup);
-$("cloudBackupList")?.addEventListener("click",e=>{const b=e.target.closest("button[data-cloud]");if(!b)return;const id=b.dataset.id;if(b.dataset.cloud==="restore")restoreCloudBackup(id);else if(b.dataset.cloud==="download")downloadCloudBackup(id);else if(b.dataset.cloud==="delete")deleteCloudBackup(id);});
+$("cloudBackupList")?.addEventListener("click",e=>{const b=e.target.closest("button[data-cloud]");if(!b)return;const id=b.dataset.id;if(b.dataset.cloud==="preview")previewFlMedia(id,true);else if(b.dataset.cloud==="restore")restoreCloudBackup(id);else if(b.dataset.cloud==="download")downloadCloudBackup(id);else if(b.dataset.cloud==="delete")deleteCloudBackup(id);});
 async function uploadLocalVideoToCloud(id,button){
  const v=await selectedLocalVideo(id);if(!v)return;
  const blob=v.blob;if(!blob||!blob.size){alert("This saved video has no readable MP4 data.");return;}
@@ -2813,7 +2845,36 @@ async function uploadLocalVideoToCloud(id,button){
  }catch(e){alert(e.message);if(button){button.disabled=false;button.textContent=old||"☁ Cloud backup";}}
 }
 async function selectedLocalVideo(id){return (await localVideos()).find(v=>v.id===id);}
-async function playLocalVideo(id){const v=await selectedLocalVideo(id);if(!v)return;const url=URL.createObjectURL(v.blob);libraryUrls.push(url);$("localVideoPreview")?.remove();const w=document.createElement("div");w.id="localVideoPreview";w.innerHTML='<video class="library-preview" controls playsinline></video>';w.querySelector("video").src=url;$("libraryList").prepend(w);}
+let flMediaEpoch=0,flMediaUrl="",flMediaAbort=null;
+function releaseFlMedia(){flMediaEpoch++;flMediaAbort?.abort();flMediaAbort=null;const v=$("flMediaVideo");if(v){v.pause();v.removeAttribute("src");v.load();}if(flMediaUrl){URL.revokeObjectURL(flMediaUrl);flMediaUrl="";}}
+function closeFlMedia(){releaseFlMedia();const d=$("flMediaDialog");if(d?.open)d.close();}
+$("flMediaClose")?.addEventListener("click",closeFlMedia);
+$("flMediaDialog")?.addEventListener("close",releaseFlMedia);
+$("flMediaVideo")?.addEventListener("error",()=>{if(flMediaUrl)$("flMediaNotice").textContent="This video cannot be played in this browser.";});
+async function previewFlMedia(id,cloud=false){
+ if(!/^[a-f0-9-]{36}$/i.test(id)||!token)return;
+ releaseFlMedia();const epoch=flMediaEpoch,session=token,dialog=$("flMediaDialog"),notice=$("flMediaNotice");
+ $("flMediaTitle").textContent="Video preview";notice.textContent=cloud?"Loading cloud MP4…":"Loading local MP4…";if(!dialog.open)dialog.showModal();
+ try{
+  let blob,title;
+  if(cloud){
+   const controller=new AbortController();flMediaAbort=controller;const timer=setTimeout(()=>controller.abort(),90000);
+   try{
+    const r=await fetch(API_BASE+"/api/video-backups/"+id,{headers:{authorization:"Bearer "+session},signal:controller.signal});
+    if(!r.ok||!r.body)throw Error("Cloud preview unavailable.");
+    const max=90*1024*1024,length=Number(r.headers.get("content-length")||0);if(length>max)throw Error("Preview exceeds 90 MB.");
+    const reader=r.body.getReader(),chunks=[];let size=0;
+    try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>max){await reader.cancel();throw Error("Preview exceeds 90 MB.");}chunks.push(value);}}finally{reader.releaseLock();}
+    if(!size||(length&&size!==length))throw Error("Incomplete cloud video.");
+    blob=new Blob(chunks,{type:"video/mp4"});try{title=decodeURIComponent(r.headers.get("x-video-title")||"Cloud backup");}catch{title="Cloud backup";}
+   }finally{clearTimeout(timer);}
+  }else{const v=await selectedLocalVideo(id);if(!v?.blob)throw Error("Local video unavailable.");blob=v.blob;title=v.title;}
+  if(epoch!==flMediaEpoch||session!==token||!dialog.open)return;
+  flMediaUrl=URL.createObjectURL(blob);$("flMediaVideo").src=flMediaUrl;$("flMediaTitle").textContent=title||"Video preview";notice.textContent=(cloud?"Cloud backup":"Local export")+" · "+prettyBytes(blob.size)+" · Preview only";
+ }catch(error){if(epoch===flMediaEpoch&&session===token)notice.textContent=error.message||"Preview unavailable.";}
+}
+
+async function playLocalVideo(id){return previewFlMedia(id,false);}
 async function downloadLocalVideo(id){const v=await selectedLocalVideo(id);if(!v)return;const url=URL.createObjectURL(v.blob),a=document.createElement("a");a.href=url;a.download=(v.title||"facelesslab-video").replace(/[^a-z0-9-_]+/gi,"-")+".mp4";a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);}
 async function renameLocalVideo(id){const v=await selectedLocalVideo(id);if(!v)return;const name=prompt("Video name:",v.title);if(name===null||!name.trim())return;await updateLocalVideo(id,{title:name.trim().slice(0,160)});refreshVideoLibrary();}
 async function updateLocalVideo(id,patch){const d=await videoDB();await new Promise((ok,no)=>{const tx=d.transaction("videos","readwrite"),st=tx.objectStore("videos"),q=st.get(id);q.onsuccess=()=>{if(q.result)st.put({...q.result,...patch});};tx.oncomplete=ok;tx.onerror=()=>no(tx.error);});d.close();}
@@ -3284,6 +3345,7 @@ $("passwordForm").addEventListener("submit",async(event)=>{
  finally{button.disabled=false;button.textContent="Update password";}
 });
 $("logoutBtn").addEventListener("click", async () => {
+ closeFlMedia();flPipelineEpoch++;
  try { await api("/api/auth/logout", { method: "POST" }); } catch {}
  token = ""; localStorage.removeItem("facelesslab_token"); currentUser = null;
  $("appScreen").classList.add("hidden"); $("authScreen").classList.remove("hidden"); $("authForm").reset(); setAuthMode("login");
