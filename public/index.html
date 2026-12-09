@@ -1456,7 +1456,7 @@ textarea{line-height:1.65}
    </div>
   </section>
   <div class="footer">FacelessLab · Your ideas deserve to be seen.</div>
- <dialog class="fl-media-dialog" id="flMediaDialog" aria-labelledby="flMediaTitle"><div class="fl-media-head"><h3 id="flMediaTitle">Video preview</h3><button type="button" class="secondary" id="flMediaClose" aria-label="Close preview">Close</button></div><p id="flMediaNotice" class="muted" role="status"></p><video id="flMediaVideo" controls playsinline preload="metadata"></video></dialog>
+ <dialog class="fl-media-dialog" id="flMediaDialog" aria-labelledby="flMediaTitle"><div class="fl-media-head"><h3 id="flMediaTitle">Video preview</h3><button type="button" class="secondary" id="flMediaClose" aria-label="Close preview">Close</button></div><p id="flMediaNotice" class="muted" role="status"></p><video id="flMediaVideo" controls playsinline preload="metadata"></video><details id="flMediaReviewGuide" class="muted" style="margin-top:12px"><summary>Visual review checklist</summary><p>Watch the complete clip at normal speed. Check the opening hook, camera stability, cuts, character consistency, subtitle readability, and narration sync. Use the native seek controls to replay any problem. Technical QC alone is not visual approval.</p><p>Preview only — no publishing or approval is recorded here.</p></details></dialog>
 </main>
 </div>
 <script>
@@ -1838,7 +1838,23 @@ $("adminMembersList").addEventListener("click",async event=>{
  }
 });
 
-window.addEventListener("hashchange",()=>navigateTo(location.hash.slice(1),false));
+function parseFlCloudPreviewRoute(hash){
+ const match=typeof hash==="string"&&hash.match(/^#library\/preview\/([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i);
+ return match?match[1].toLowerCase():null;
+}
+function openFlCloudPreviewRoute(){
+ const id=parseFlCloudPreviewRoute(location.hash);
+ if(!id||!currentUser||!token)return false;
+ // Consume the route only after authentication. Media remains owner-scoped
+ // by the API, and native controls never autoplay the private file.
+ navigateTo("library",true);
+ void previewFlMedia(id,true);
+ return true;
+}
+window.addEventListener("hashchange",()=>{
+ if(!currentUser||!token)return;
+ if(!openFlCloudPreviewRoute())navigateTo(location.hash.slice(1),false);
+});
 
 $("projectSearch").addEventListener("input", renderProjectList);
 $("projectSort").addEventListener("change", renderProjectList);
@@ -1882,7 +1898,7 @@ function showApp(user, points) {
  $("pointsBalance").textContent = user.role === "admin" ? "∞" : String(points ?? 0);
  $("billingPoints").textContent = user.role === "admin" ? "∞" : String(points ?? 0);
  $("accountPlan").textContent = user.role === "admin" ? "Admin workspace" : "Free workspace";
- navigateTo("overview",false);
+ if(!openFlCloudPreviewRoute())navigateTo("overview",false);
  refreshProjects();
  refreshVideoLibrary();
  startProductionScheduleWatcher();
@@ -2978,7 +2994,9 @@ async function previewFlMedia(id,cloud=false){
    try{
     const r=await fetch(API_BASE+"/api/video-backups/"+id,{headers:{authorization:"Bearer "+session},signal:controller.signal});
     if(!r.ok||!r.body)throw Error("Cloud preview unavailable.");
-    const max=90*1024*1024,length=Number(r.headers.get("content-length")||0);if(length>max)throw Error("Preview exceeds 90 MB.");
+    const mime=r.headers.get("content-type"),rawLength=r.headers.get("content-length");
+    if(mime!=="video/mp4"||!rawLength||!/^\d+$/.test(rawLength)||!Number.isSafeInteger(Number(rawLength))||Number(rawLength)<=0){await r.body.cancel().catch(()=>{});throw Error("Cloud preview metadata invalid.");}
+    const max=90*1024*1024,length=Number(rawLength);if(length>max){await r.body.cancel().catch(()=>{});throw Error("Preview exceeds 90 MB.");}
     const reader=r.body.getReader(),chunks=[];let size=0;
     try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>max){await reader.cancel();throw Error("Preview exceeds 90 MB.");}chunks.push(value);}}finally{reader.releaseLock();}
     if(!size||(length&&size!==length))throw Error("Incomplete cloud video.");
