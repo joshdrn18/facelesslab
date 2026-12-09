@@ -1,0 +1,32 @@
+name: FacelessLab Part 25 Buffer Draft
+on:
+  workflow_dispatch:
+  push:
+    branches: ['phase14-part25-draft-run']
+    paths: ['.github/workflows/production-buffer-draft.yml']
+permissions:
+  contents: read
+concurrency:
+  group: facelesslab-auto-production
+  cancel-in-progress: false
+jobs:
+  draft:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify draft-only guards
+        run: |
+          node --check scripts/auto-produce.mjs
+          node --test tests/production-coordinator.test.mjs
+      - name: Prepare one saved-series continuation draft only
+        env:
+          FACELESSLAB_EMAIL: ${{ secrets.FACELESSLAB_EMAIL }}
+          FACELESSLAB_PASSWORD: ${{ secrets.FACELESSLAB_PASSWORD }}
+          FACELESSLAB_MODE: buffer-draft-only
+          FACELESSLAB_PILOT_ONLY: 'true'
+          FACELESSLAB_BUFFER_DRAFT_EPISODE: '25'
+        run: node scripts/auto-produce.mjs
