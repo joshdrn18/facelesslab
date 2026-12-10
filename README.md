@@ -36,3 +36,6 @@ Do not put provider API keys in frontend code. Add secrets to the Worker with `w
 
 ## Product direction
 MVP flow: topic → script → voiceover → visuals → subtitles → rendered 9:16 video → download.
+
+## Release readiness v3
+The admin command center can inspect the current series buffer using the same read-only core as the runner audit. This does not generate content, change runtime authorization, or certify billing, visual quality or upload permission. Deploys preserve operator-managed variables with `--keep-vars`.

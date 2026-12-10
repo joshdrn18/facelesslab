@@ -1,7 +1,8 @@
 name: FacelessLab Autonomy Readiness Verification
 on:
+  workflow_dispatch:
   push:
-    branches: ['phase7-autonomy-verification', 'part23-readiness-verification']
+    branches: ['phase7-autonomy-verification', 'part23-readiness-verification', 'upgrade/release-readiness-v3']
     paths: ['.github/workflows/autonomy-readiness.yml']
 permissions:
   contents: read
@@ -22,4 +23,6 @@ jobs:
         env:
           FACELESSLAB_EMAIL: ${{ secrets.FACELESSLAB_EMAIL }}
           FACELESSLAB_PASSWORD: ${{ secrets.FACELESSLAB_PASSWORD }}
+          FACELESSLAB_CONTINUATION_ENABLED: ${{ vars.FACELESSLAB_CONTINUATION_ENABLED }}
+          FACELESSLAB_AUTHORIZED_EPISODE: ${{ vars.FACELESSLAB_AUTHORIZED_EPISODE }}
         run: node scripts/audit-production-readiness.mjs

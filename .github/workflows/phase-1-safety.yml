@@ -1,11 +1,11 @@
 name: FacelessLab Phase 1 Safety Tests
 on:
   push:
-    branches: [main, 'upgrade/phase-1-safety']
-    paths: ['src/**', 'public/index.html', 'tests/**', 'migrations/**', 'scripts/**', '.github/workflows/auto-production.yml', '.github/workflows/phase-1-safety.yml']
+    branches: [main, 'upgrade/phase-1-safety', 'upgrade/release-readiness-v3']
+    paths: ['src/**', 'public/**', 'tests/**', 'migrations/**', 'scripts/**', '.github/workflows/auto-production.yml', '.github/workflows/phase-1-safety.yml']
   pull_request:
     branches: [main]
-    paths: ['src/**', 'public/index.html', 'tests/**', 'migrations/**', 'scripts/**', '.github/workflows/auto-production.yml', '.github/workflows/phase-1-safety.yml']
+    paths: ['src/**', 'public/**', 'tests/**', 'migrations/**', 'scripts/**', '.github/workflows/auto-production.yml', '.github/workflows/phase-1-safety.yml']
 permissions:
   contents: read
 concurrency:
@@ -21,9 +21,13 @@ jobs:
         with:
           node-version: '22'
       - name: Check Worker syntax
-        run: node --check src/index.js
+        run: |
+          node --check src/index.js
+          node --check public/release-readiness.js
+          node scripts/check-inline-js.mjs
+          node --check .facelesslab-inline-check.js
       - name: Run offline safety and SQLite regression tests
-        run: node --test tests/phase-1-safety.test.mjs tests/publish-reconciliation.test.mjs tests/text-provider-registry.test.mjs tests/script-quality.test.mjs tests/visual-direction.test.mjs tests/content-intelligence.test.mjs tests/public-research.test.mjs tests/editorial-backlog.test.mjs tests/publish-recovery-control.test.mjs tests/pilot-deadline.test.mjs tests/command-center.test.mjs tests/performance-learning.test.mjs tests/learning-memory.test.mjs tests/learning-workspace-ui.test.mjs tests/weekly-learning-collector.test.mjs tests/multi-channel.test.mjs tests/release-integration.test.mjs tests/pronunciation.test.js tests/production-coordinator.test.mjs tests/publishing-window.test.mjs
+        run: node --test tests/phase-1-safety.test.mjs tests/publish-reconciliation.test.mjs tests/text-provider-registry.test.mjs tests/script-quality.test.mjs tests/visual-direction.test.mjs tests/content-intelligence.test.mjs tests/public-research.test.mjs tests/editorial-backlog.test.mjs tests/publish-recovery-control.test.mjs tests/pilot-deadline.test.mjs tests/command-center.test.mjs tests/performance-learning.test.mjs tests/learning-memory.test.mjs tests/learning-workspace-ui.test.mjs tests/weekly-learning-collector.test.mjs tests/multi-channel.test.mjs tests/release-integration.test.mjs tests/pronunciation.test.js tests/production-coordinator.test.mjs tests/publishing-window.test.mjs tests/release-readiness.test.mjs
 
       - name: Verify native media tools
         timeout-minutes: 10

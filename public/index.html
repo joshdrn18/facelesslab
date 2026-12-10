@@ -1282,7 +1282,7 @@ textarea{line-height:1.65}
     <div class="cc-head"><div><span class="content-label">OPERATIONS · COMMAND CENTER 2.0</span><h3 id="commandCenterTitle" style="margin:6px 0">Production control</h3><p class="muted" style="font-size:11px;margin:0">Stored operational records · no AI calls or billing probes on refresh.</p></div><button class="secondary" id="ccRefresh" type="button">↻ Refresh snapshot</button></div>
     <p class="muted" id="ccNotice" role="status" aria-live="polite">Not checked.</p>
     <div id="ccControls" class="cc-card"></div>
-    <div class="cc-grid" id="ccGrid"></div>
+    <div class="cc-grid" id="ccGrid"></div><section class="fl-pipeline" aria-labelledby="releaseReadinessTitle"><div class="fl-office-top"><div><span class="content-label">RELEASE READINESS · READ ONLY</span><h3 id="releaseReadinessTitle">Episode readiness</h3><p>Check the latest confirmed episode and the next saved assets. This never creates content, renders or uploads.</p></div><button class="secondary" id="releaseReadinessRefresh" type="button">Inspect readiness</button></div><p id="releaseReadinessNotice" class="muted" role="status" aria-live="polite">Not inspected.</p><div id="releaseReadinessGrid" class="cc-grid"></div></section>
     <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:14px"><button class="secondary" id="ccRecover" type="button" disabled>Check stale upload statuses</button><small class="muted">Status checks only · max 5 · never reuploads.</small></div><section class="fl-pipeline" aria-labelledby="flRecoveryTitle"><div class="fl-office-top"><div><span class="content-label">SAFE RECOVERY · READ ONLY</span><h3 id="flRecoveryTitle">Recovery queue inspection</h3><p>Stale uploads and processing records older than 30 minutes.</p></div><button class="secondary" type="button" id="flRecoveryRefresh">Inspect recovery queue</button></div><p id="flRecoveryNotice" class="muted" role="status" aria-live="polite">Not inspected.</p><div id="flRecoveryItems" class="fl-ops-grid"></div></section>
    </section>
    <div class="admin-metrics">
@@ -1683,6 +1683,27 @@ async function refreshAdminAiUsage(){
   $("aiUsageMembers").innerHTML='<div class="empty">'+escapeHtml(error.message||"AI usage data unavailable.")+'</div>';
  }finally{if(button){button.disabled=false;button.textContent="↻ Refresh";}}
 }
+let releaseReadinessEpoch=0;
+$("releaseReadinessRefresh")?.addEventListener("click",async()=>{
+ if(currentUser?.role!=="admin")return;
+ const b=$("releaseReadinessRefresh"),notice=$("releaseReadinessNotice"),grid=$("releaseReadinessGrid"),epoch=++releaseReadinessEpoch,session=token;
+ b.disabled=true;grid.textContent="";notice.textContent="Reading saved production evidence…";
+ const active=()=>epoch===releaseReadinessEpoch&&session===token&&currentUser?.role==="admin";
+ const esc=v=>escapeHtml(String(v??"Unavailable"));
+ const row=(k,v)=>'<div class="cc-row"><span>'+esc(k)+'</span><strong>'+esc(v)+'</strong></div>';
+ const card=(name,body)=>'<section class="cc-card"><h4>'+esc(name)+'</h4>'+body+'</section>';
+ try{
+  const {readReleaseSnapshot}=await import("/release-readiness.js?v=3");
+  if(!active())return;
+  const d=await readReleaseSnapshot(path=>{if(!active())throw Error("Session changed");return api(path)});
+  if(!active())return;
+  grid.innerHTML=card("Series inventory",row("Last confirmed",d.last_confirmed===null?"Unknown":"Part "+d.last_confirmed)+row("Next episode",d.next_episode===null?"Unknown":"Part "+d.next_episode)+row("Inventory",d.inventory_complete?"Read successfully":"Incomplete")+row("Buffer status",d.stop_reason))+
+   card("Publishing controls",row("Worker authorization",d.worker_episode===null?"Unavailable":"Part "+d.worker_episode)+row("Runner authorization","Not checked in browser")+row("Unknown uploads",d.unknown_uploads)+row("Publication","Not authorized by this audit"))+
+   d.episodes.map(e=>card("Part "+e.episode,row("Saved assets",e.asset_status)+Object.entries(e.departments||{}).map(([name,status])=>row(name,status)).join("")+(e.missing_scenes?.length?row("Missing scenes",e.missing_scenes.join(", ")):"")+(e.ambiguous_scenes?.length?row("Ambiguous scenes",e.ambiguous_scenes.join(", ")):"")+(e.unexpected_scenes?row("Unexpected visual records",e.unexpected_scenes):""))).join("")+
+   card("Outstanding release gates",d.blockers.map(x=>'<p class="muted">'+esc(x.replaceAll("_"," "))+'</p>').join(""));
+  notice.textContent="Snapshot: "+new Date(d.checked_at).toLocaleString()+" · Saved assets are not proof of a successful render, current zero-cost budget or permission to publish.";
+ }catch(error){if(active())notice.textContent=error.message||"Readiness unavailable.";}finally{if(epoch===releaseReadinessEpoch)b.disabled=false;}
+});
 let ccLoading=false;
 function flRecoveryAction(row){return row?.provider_known===1&&["youtube","tiktok"].includes(row.platform)&&row.action==="status_check_only"?"Status check only":"Manual provider review — do not re-upload";}
 let flRecoveryEpoch=0;
@@ -3479,7 +3500,7 @@ $("passwordForm").addEventListener("submit",async(event)=>{
  finally{button.disabled=false;button.textContent="Update password";}
 });
 $("logoutBtn").addEventListener("click", async () => {
- closeFlMedia();flOfficeRefreshEpoch++;flPipelineEpoch++;flResourceEpoch++;flRetentionEpoch++;flRecoveryEpoch++;flChannelEpoch++;$("flRecoveryItems").textContent="";$("multiChannelSummary").textContent="";
+ closeFlMedia();flOfficeRefreshEpoch++;flPipelineEpoch++;flResourceEpoch++;flRetentionEpoch++;flRecoveryEpoch++;releaseReadinessEpoch++;$("releaseReadinessGrid").textContent="";$("releaseReadinessNotice").textContent="Not inspected.";$("releaseReadinessRefresh").disabled=false;flChannelEpoch++;$("flRecoveryItems").textContent="";$("multiChannelSummary").textContent="";
  try { await api("/api/auth/logout", { method: "POST" }); } catch {}
  token = ""; localStorage.removeItem("facelesslab_token"); currentUser = null;
  $("appScreen").classList.add("hidden"); $("authScreen").classList.remove("hidden"); $("authForm").reset(); setAuthMode("login");

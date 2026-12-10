@@ -1,30 +1,6 @@
 // Read-only department coordinator. Never create or retry a provider job here.
-const validId=value=>typeof value==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value);
-const positiveBytes=value=>value!==null&&value!==undefined&&value!==''&&Number.isSafeInteger(Number(value))&&Number(value)>0;
-const stageStatus=(ready,reported)=>ready?'ready':['queued','processing'].includes(reported)?'in_progress':reported==='failed'?'failed':'missing';
-export function inspectSavedAssets(scriptState,voice,visuals,subtitles){
- const scenes=Array.isArray(scriptState?.script?.scenes)?scriptState.script.scenes:[];
- const ids=scenes.map(s=>Number(s?.scene)).sort((a,b)=>a-b);
- const scriptReady=scriptState?.status==='completed'&&validId(scriptState.generation_id)&&ids.length>0&&ids.length<=20&&ids.every((id,i)=>id===i+1);
- const voiceReady=voice?.status==='completed'&&validId(voice?.voice?.generation_id)&&voice.generation_id===voice.voice.generation_id&&positiveBytes(voice.voice.bytes);
- const source=Array.isArray(visuals?.visuals)?visuals.visuals:[];
- const missingScenes=[],ambiguousScenes=[],generationIds=new Set();
- for(const id of ids){
-  const rows=source.filter(v=>Number(v?.scene_number)===id);
-  if(rows.length>1){ambiguousScenes.push(id);continue;}
-  const row=rows[0];
-  if(!row||!validId(row.generation_id)||!positiveBytes(row.bytes)){missingScenes.push(id);continue;}
-  if(generationIds.has(row.generation_id))ambiguousScenes.push(id);
-  generationIds.add(row.generation_id);
- }
- const cues=subtitles?.subtitles?.cues;
- const subtitleReady=validId(subtitles?.generation_id)&&Array.isArray(cues)&&cues.length>0&&cues.every(c=>Number.isFinite(Number(c?.start))&&Number.isFinite(Number(c?.end))&&Number(c.start)>=0&&Number(c.end)>Number(c.start)&&typeof c.text==='string'&&c.text.trim().length>0);
- const visualReady=scriptReady&&Array.isArray(visuals?.visuals)&&missingScenes.length===0&&ambiguousScenes.length===0;
- const departments={script:stageStatus(scriptReady,scriptState?.status),voice:stageStatus(voiceReady,voice?.status),visuals:ambiguousScenes.length?'ambiguous':visualReady?'ready':'missing',subtitles:subtitleReady?'ready':'missing'};
- const blockers=Object.entries(departments).filter(([,status])=>status!=='ready').map(([department,status])=>({department,status}));
- return {profile:'saved-asset-coordinator-v2',scriptReady,voiceReady,sceneCount:scenes.length,missingScenes,ambiguousScenes,subtitleReady,departments,blockers,ready:blockers.length===0,next_action:blockers.length?'inspect_existing_assets':'validate_and_render',inference_allowed:false};
-}
-
+import {inspectSavedAssets,planProductionBuffer} from '../public/release-readiness.js';
+export {inspectSavedAssets,planProductionBuffer};
 export function validateProductionQuality(report){
  const reasons=[];
  if(report?.passed!==true)reasons.push('quality_gate_failed');
@@ -110,33 +86,6 @@ export async function readBoundedMedia(response,maxBytes,{expectedBytes=null}={}
 }
 
 // Inventory preview only: never authorize a new publication or generate assets.
-export function planProductionBuffer(projects,jobs,connections,anchor,limit=3){
- const fail=reason=>({complete:false,reason,lastConfirmed:null,candidates:[],publication_authorized:false});
- if(!Array.isArray(projects)||!Array.isArray(jobs)||!Array.isArray(connections)||projects.length>=100||jobs.length>=100||!Number.isInteger(limit)||limit<1||limit>3)return fail('incomplete_inventory');
- if(projects.some(p=>!p||!validId(p.id))||jobs.some(j=>!j||typeof j.platform!=='string')||connections.some(c=>!c||typeof c.platform!=='string'))return fail('invalid_inventory');
- const active=connections.filter(c=>c.platform==='youtube'&&c.status==='active');
- if(active.length!==1||!active[0].id)return fail('ambiguous_channel');
- let parent=projects.find(p=>p.id===anchor&&Number(p.episode_number)===20);
- if(!parent)return fail('missing_anchor');
- let lastConfirmed=20;
- const candidates=[];
- let reason='buffer_limit';
- for(let n=21;n<=120;n++){
-  const rows=projects.filter(p=>Number(p.episode_number)===n);
-  const records=jobs.filter(j=>j.platform==='youtube'&&Number(String(j.title||'').match(/\bPart\s+(\d+)\b/i)?.[1])===n);
-  if(rows.length!==1||rows[0].parent_project_id!==parent.id){reason=rows.length===0?'missing_project':'ambiguous_lineage';break;}
-  parent=rows[0];
-  if(records.length){
-   if(!candidates.length&&records.length===1&&records[0].connection_id===active[0].id&&records[0].status==='published'&&records[0].privacy==='public'&&records[0].provider_post_id){lastConfirmed=n;continue;}
-   reason='existing_job_requires_review';break;
-  }
-  candidates.push({episode:n,projectId:parent.id});
-  if(candidates.length===limit)break;
-  if(n===120)reason='series_limit';
- }
- return {complete:true,reason,lastConfirmed,candidates,publication_authorized:false};
-}
-
 // Resolve the runner's effective authorization exactly as the scheduled job does.
 export function resolveRunnerAuthorization(env){
  const raw=String(env?.FACELESSLAB_AUTHORIZED_EPISODE||'');
